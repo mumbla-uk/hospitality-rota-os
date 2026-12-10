@@ -13,7 +13,8 @@ import {
   Edit3, 
   X,
   Building2,
-  Users
+  Users,
+  KeyRound
 } from 'lucide-react';
 import { supabase } from './supabase';
 
@@ -21,6 +22,13 @@ const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June", 
   "July", "August", "September", "October", "November", "December"
 ];
+
+const DEFAULT_HOLIDAY_RULES = {
+  maxPerDay: 2,
+  allowConsecutiveWeekends: false,
+  leadTimeShortDays: 7,
+  leadTimeLongDays: 14
+};
 
 function formatFriendlyDate(dateStr, includeDayName = true) {
   if (!dateStr) return '';
@@ -64,6 +72,7 @@ export default function HolidayPortal() {
   }, []);
 
   const [venueInfo, setVenueInfo] = useState(null);
+  const [holidayRules, setHolidayRules] = useState(DEFAULT_HOLIDAY_RULES);
   const [venueLoading, setVenueLoading] = useState(true);
   const [invalidLink, setInvalidLink] = useState(false);
 
@@ -73,6 +82,12 @@ export default function HolidayPortal() {
     const saved = sessionStorage.getItem(userKey);
     return saved ? JSON.parse(saved) : null;
   });
+
+  // PIN prompt after selecting name
+  const [pendingStaffCandidate, setPendingStaffCandidate] = useState(null);
+  const [pinEntry, setPinEntry] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [verifyingPin, setVerifyingPin] = useState(false);
 
   const [staffMembers, setStaffMembers] = useState([]);
   const [staffTab, setStaffTab] = useState('REQUEST');
@@ -106,15 +121,18 @@ export default function HolidayPortal() {
       }
 
       setVenueLoading(true);
-      const { data, error } = await supabase.rpc('get_public_venue_by_slug', {
+      const { data, error } = await supabase.rpc('get_public_venue_config_by_slug', {
         p_slug: venueSlug
       });
 
-      const venueRow = Array.isArray(data) ? data[0] : data;
-      if (error || !venueRow || venueRow.status === 'suspended') {
+      if (error || !data || data.status === 'suspended') {
         setInvalidLink(true);
       } else {
-        setVenueInfo(venueRow);
+        setVenueInfo(data);
+        setHolidayRules({
+          ...DEFAULT_HOLIDAY_RULES,
+          ...(data.holiday_rules || {})
+        });
         setInvalidLink(false);
       }
       setVenueLoading(false);
@@ -195,16 +213,47 @@ export default function HolidayPortal() {
     };
   }, [venueInfo]);
 
-  const handleSelectStaff = (member) => {
-    setActiveStaff(member);
-    sessionStorage.setItem(userKey, JSON.stringify(member));
-    setSubmitSuccess(false);
-    setFormError('');
+  const handleVerifyStaffPin = async (e) => {
+    e.preventDefault();
+    if (!pendingStaffCandidate || !venueInfo || !supabase) return;
+    setPinError('');
+    const cleanPin = pinEntry.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin.length !== 4) {
+      setPinError('Enter your 4-digit PIN.');
+      return;
+    }
+
+    setVerifyingPin(true);
+    try {
+      const { data: isValid } = await supabase.rpc('verify_specific_staff_pin', {
+        p_venue_id: venueInfo.id,
+        p_staff_id: pendingStaffCandidate.id,
+        p_pin: cleanPin
+      });
+
+      if (!isValid) {
+        setPinError('Incorrect 4-digit PIN.');
+      } else {
+        setActiveStaff(pendingStaffCandidate);
+        sessionStorage.setItem(userKey, JSON.stringify(pendingStaffCandidate));
+        setPendingStaffCandidate(null);
+        setPinEntry('');
+        setSubmitSuccess(false);
+        setFormError('');
+      }
+    } catch {
+      setPinError('Could not verify PIN.');
+    } finally {
+      setVerifyingPin(false);
+    }
   };
 
   const handleSwitchUser = () => {
     sessionStorage.removeItem(userKey);
     setActiveStaff(null);
+    setPendingStaffCandidate(null);
+    setPinEntry('');
+    setPinError('');
     setSubmitSuccess(false);
     setFormError('');
   };
@@ -221,6 +270,18 @@ export default function HolidayPortal() {
     return lockedDates.some(l => l.date === isoDateStr);
   };
 
+  const isMyExistingHolidayDate = (isoDateStr, ignoreReqId = null) => {
+    if (!activeStaff || !isoDateStr) return false;
+    return allRequests.some(
+      (req) =>
+        req.staff_id === activeStaff.id &&
+        req.id !== ignoreReqId &&
+        req.status !== 'rejected' &&
+        isoDateStr >= req.start_date &&
+        isoDateStr <= req.end_date
+    );
+  };
+
   const getDemandForDate = (isoDateStr) => {
     const overlapping = allRequests.filter(req => {
       if (req.status === 'rejected') return false;
@@ -228,6 +289,8 @@ export default function HolidayPortal() {
     });
     return overlapping.length;
   };
+
+  const maxRedThreshold = Math.max(1, Number(holidayRules.maxPerDay) || 2);
 
   const calendarDays = useMemo(() => {
     const year = calendarViewDate.getFullYear();
@@ -257,6 +320,7 @@ export default function HolidayPortal() {
       const demandCount = getDemandForDate(isoDate);
       const isPublished = isDatePublished(isoDate);
       const isBlackout = isDateBlackout(isoDate);
+      const isAlreadyMine = isMyExistingHolidayDate(isoDate);
 
       days.push({
         dayNumber: d,
@@ -264,7 +328,8 @@ export default function HolidayPortal() {
         isoDate,
         demandCount,
         isPublished,
-        isBlackout
+        isBlackout,
+        isAlreadyMine
       });
     }
 
@@ -279,12 +344,17 @@ export default function HolidayPortal() {
     }
 
     return days;
-  }, [calendarViewDate, allRequests, publishedWeeks, lockedDates]);
+  }, [calendarViewDate, allRequests, publishedWeeks, lockedDates, activeStaff]);
 
   const handleDayClick = (cell) => {
     if (!cell.isoDate) return;
     setSubmitSuccess(false);
     setFormError('');
+
+    if (cell.isAlreadyMine) {
+      setFormError(`You already have a pending or approved request on ${formatFriendlyDate(cell.isoDate)}. Edit or delete it in "My Requests".`);
+      return;
+    }
 
     if (cell.isPublished) {
       setFormError(`Rota for ${formatFriendlyDate(cell.isoDate)} is published. Please arrange a shift swap directly.`);
@@ -340,6 +410,7 @@ export default function HolidayPortal() {
   }, [startDate, endDate, allRequests]);
 
   const checkConsecutiveWeekendViolation = (candidateStart, candidateEnd, ignoreReqId = null) => {
+    if (holidayRules.allowConsecutiveWeekends) return false;
     if (!activeStaff) return false;
 
     let touchesWeekend = false;
@@ -390,6 +461,24 @@ export default function HolidayPortal() {
     return false;
   };
 
+  const validateLeadTime = (candidateStart, totalDaysCount) => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const [y, m, d] = candidateStart.split('-').map(Number);
+    const reqStart = new Date(y, m - 1, d);
+    const daysNotice = Math.floor((reqStart - today) / (1000 * 60 * 60 * 24));
+
+    const requiredLead =
+      totalDaysCount >= 6
+        ? Number(holidayRules.leadTimeLongDays ?? 14)
+        : Number(holidayRules.leadTimeShortDays ?? 7);
+
+    if (daysNotice < requiredLead) {
+      return `Requests of ${totalDaysCount >= 6 ? '1 week+' : '1–5 days'} require at least ${requiredLead} days' notice.`;
+    }
+    return null;
+  };
+
   const handleRequestSubmit = async (e) => {
     e.preventDefault();
     setFormError('');
@@ -403,10 +492,20 @@ export default function HolidayPortal() {
 
     const finalEnd = endDate || startDate;
 
+    const leadErr = validateLeadTime(startDate, calculatedDays);
+    if (leadErr) {
+      setFormError(leadErr);
+      return;
+    }
+
     let walk = new Date(startDate);
     const stop = new Date(finalEnd);
     while (walk <= stop) {
       const iso = walk.toISOString().split('T')[0];
+      if (isMyExistingHolidayDate(iso)) {
+        setFormError(`You already have an active request covering ${formatFriendlyDate(iso)}.`);
+        return;
+      }
       if (isDatePublished(iso)) {
         setFormError(`Cannot request leave: Rota covering ${formatFriendlyDate(iso)} is already published.`);
         return;
@@ -505,6 +604,22 @@ export default function HolidayPortal() {
       return;
     }
 
+    const leadErr = validateLeadTime(editStartDate, daysCount);
+    if (leadErr) {
+      alert(leadErr);
+      return;
+    }
+
+    let walk = new Date(editStartDate);
+    while (walk <= end) {
+      const iso = walk.toISOString().split('T')[0];
+      if (isMyExistingHolidayDate(iso, editingRequest.id)) {
+        alert(`You already have another request covering ${formatFriendlyDate(iso)}.`);
+        return;
+      }
+      walk.setDate(walk.getDate() + 1);
+    }
+
     if (checkConsecutiveWeekendViolation(editStartDate, editEndDate, editingRequest.id)) {
       alert('Consecutive weekend requests are restricted. Speak directly to management.');
       return;
@@ -564,14 +679,8 @@ export default function HolidayPortal() {
           </div>
           <h1 className="text-base font-extrabold text-slate-900">Invalid or Missing Venue Link</h1>
           <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-            You cannot access a venue calendar without the unique holiday link generated by your manager inside the Rota console.
+            Use the exact unique holiday link provided by your manager.
           </p>
-          <a
-            href="/"
-            className="inline-block mt-5 px-4 py-2.5 bg-slate-900 text-white rounded-xl font-bold text-xs hover:bg-slate-800 transition"
-          >
-            Go to Manager Sign In
-          </a>
         </div>
       </div>
     );
@@ -589,11 +698,58 @@ export default function HolidayPortal() {
             </div>
             <div>
               <h1 className="text-base font-extrabold text-slate-900">{venueInfo.venue_name}</h1>
-              <p className="text-xs text-slate-400 font-medium">Tap your name to request or check leave</p>
+              <p className="text-xs text-slate-400 font-medium">
+                {pendingStaffCandidate ? `Enter 4-digit PIN for ${pendingStaffCandidate.name}` : 'Select your name'}
+              </p>
             </div>
           </div>
 
-          {staffMembers.length === 0 ? (
+          {pendingStaffCandidate ? (
+            <form onSubmit={handleVerifyStaffPin} className="space-y-3">
+              {pinError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-rose-800 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{pinError}</span>
+                </div>
+              )}
+
+              <div className="relative">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  required
+                  value={pinEntry}
+                  onChange={(e) => setPinEntry(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  placeholder="••••"
+                  autoFocus
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl py-3 px-4 text-center text-xl font-black tracking-[0.5em] text-slate-900"
+                />
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingStaffCandidate(null);
+                    setPinEntry('');
+                    setPinError('');
+                  }}
+                  className="flex-1 py-2.5 bg-slate-100 text-slate-700 font-bold rounded-xl text-xs"
+                >
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingPin}
+                  className="flex-1 py-2.5 bg-slate-900 text-white font-bold rounded-xl text-xs"
+                >
+                  {verifyingPin ? 'Checking...' : 'Unlock'}
+                </button>
+              </div>
+            </form>
+          ) : staffMembers.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
               No active core staff members configured in {venueInfo.venue_name}.
             </div>
@@ -602,7 +758,11 @@ export default function HolidayPortal() {
               {staffMembers.map(member => (
                 <button
                   key={member.id}
-                  onClick={() => handleSelectStaff(member)}
+                  onClick={() => {
+                    setPendingStaffCandidate(member);
+                    setPinEntry('');
+                    setPinError('');
+                  }}
                   className="w-full p-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-purple-50 hover:border-purple-300 text-left transition flex items-center justify-between group"
                 >
                   <div className="flex items-center gap-3">
@@ -618,10 +778,6 @@ export default function HolidayPortal() {
               ))}
             </div>
           )}
-
-          <div className="mt-5 pt-3 border-t border-slate-100 text-center text-[10px] font-medium text-slate-400">
-            {venueInfo.venue_name} • Staff Holiday Portal
-          </div>
         </div>
       ) : (
         <div className="w-full max-w-md bg-white rounded-3xl p-5 sm:p-6 shadow-xl border border-slate-200/80">
@@ -674,7 +830,7 @@ export default function HolidayPortal() {
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
                   <div>
                     <div className="font-bold">Request Submitted</div>
-                    <div>Your dates have been sent to management. Check status in "My Requests".</div>
+                    <div>Your dates have been sent to management.</div>
                   </div>
                 </div>
               )}
@@ -694,20 +850,21 @@ export default function HolidayPortal() {
                   <button
                     type="button"
                     onClick={() => setCalendarViewDate(new Date(calendarViewDate.getFullYear(), calendarViewDate.getMonth() - 1, 1))}
-                    className="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
+                    className="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setCalendarViewDate(new Date(calendarViewDate.getFullYear(), calendarViewDate.getMonth() + 1, 1))}
-                    className="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
+                    className="p-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"
                   >
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
+              {/* Amber always starts at 1 person; Red is driven by venue maxPerDay */}
               <div className="flex items-center justify-between py-1 px-1.5 bg-slate-50 rounded-lg mb-2 text-[10px] text-slate-500 font-medium border border-slate-100">
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-slate-300"></span>
@@ -715,11 +872,11 @@ export default function HolidayPortal() {
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  <span>1 Off (Tight)</span>
+                  <span>1+ Off</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-rose-500"></span>
-                  <span>2+ Off (Heavy)</span>
+                  <span>{maxRedThreshold}+ Off (Max)</span>
                 </div>
                 <div className="flex items-center gap-1 text-slate-400">
                   <Lock className="w-2.5 h-2.5 text-slate-400" />
@@ -748,9 +905,9 @@ export default function HolidayPortal() {
                   const isInRange = startDate && endDate && cell.isoDate >= startDate && cell.isoDate <= endDate;
                   const isSingleSelected = startDate && !endDate && cell.isoDate === startDate;
 
-                  const isTight = cell.demandCount === 1;
-                  const isHeavy = cell.demandCount >= 2;
-                  const isLocked = cell.isPublished || cell.isBlackout;
+                  const isHeavy = cell.demandCount >= maxRedThreshold;
+                  const isTight = cell.demandCount >= 1 && !isHeavy;
+                  const isLocked = cell.isPublished || cell.isBlackout || cell.isAlreadyMine;
 
                   return (
                     <button
@@ -758,7 +915,9 @@ export default function HolidayPortal() {
                       type="button"
                       onClick={() => handleDayClick(cell)}
                       className={`h-9 rounded-lg border transition relative flex flex-col items-center justify-center text-[11px] font-bold ${
-                        isLocked
+                        cell.isAlreadyMine
+                          ? 'bg-purple-100 text-purple-800 border-purple-300 cursor-not-allowed'
+                          : isLocked
                           ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                           : isStart || isEnd || isSingleSelected
                           ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
@@ -773,7 +932,7 @@ export default function HolidayPortal() {
                     >
                       <div className="flex items-center gap-0.5">
                         <span>{cell.dayNumber}</span>
-                        {isLocked && <Lock className="w-2.5 h-2.5 text-slate-400" />}
+                        {(cell.isPublished || cell.isBlackout) && <Lock className="w-2.5 h-2.5 text-slate-400" />}
                       </div>
 
                       {!isInRange && !isStart && !isEnd && !isLocked && (
@@ -789,9 +948,9 @@ export default function HolidayPortal() {
 
               {startDate && (
                 <div className={`p-2.5 rounded-xl border text-xs mb-3.5 flex items-start gap-2 ${
-                  rangeDemandPeak >= 2 
+                  rangeDemandPeak >= maxRedThreshold
                     ? 'bg-rose-50/80 border-rose-200 text-rose-900' 
-                    : rangeDemandPeak === 1 
+                    : rangeDemandPeak >= 1 
                     ? 'bg-amber-50/80 border-amber-200 text-amber-900' 
                     : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
                 }`}>
@@ -802,8 +961,8 @@ export default function HolidayPortal() {
                       <span>{calculatedDays} {calculatedDays === 1 ? 'day' : 'days'}</span>
                     </div>
                     <div className="text-[11px] mt-0.5">
-                      {rangeDemandPeak >= 2 && "Heavy cover squeeze. 2+ team members already requested dates in this range."}
-                      {rangeDemandPeak === 1 && "Moderate friction. Overlaps with existing scheduled leave; balance required."}
+                      {rangeDemandPeak >= maxRedThreshold && `At or above venue cap (${maxRedThreshold}+ off). Approval unlikely without cover.`}
+                      {rangeDemandPeak >= 1 && rangeDemandPeak < maxRedThreshold && "Overlaps with existing scheduled leave; balance required."}
                       {rangeDemandPeak === 0 && "Dates look open and clear across the team."}
                     </div>
                   </div>
@@ -820,7 +979,7 @@ export default function HolidayPortal() {
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="e.g. Gig, wedding, shift swap arranged..."
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-medium text-slate-800"
                   />
                 </div>
 
@@ -886,12 +1045,11 @@ export default function HolidayPortal() {
                             className="flex-1 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold rounded-xl transition flex items-center justify-center gap-1.5 text-[11px]"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-purple-600" />
-                            <span>Edit Request</span>
+                            <span>Edit</span>
                           </button>
                           <button
                             onClick={() => handleDeleteRequest(req)}
                             className="py-1.5 px-3 bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 font-bold rounded-xl transition flex items-center justify-center gap-1 text-[11px]"
-                            title="Cancel Request"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Delete</span>
@@ -910,10 +1068,10 @@ export default function HolidayPortal() {
       {/* --- EDIT MODAL --- */}
       {editingRequest && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-sm p-5 animate-in fade-in zoom-in-95">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-sm p-5">
             <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 mb-3">
               <div className="font-extrabold text-slate-900 text-sm">Edit Holiday Request</div>
-              <button onClick={() => setEditingRequest(null)} className="p-1 rounded-lg text-slate-400 hover:text-slate-700">
+              <button onClick={() => setEditingRequest(null)} className="p-1 rounded-lg text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -926,7 +1084,7 @@ export default function HolidayPortal() {
                   required
                   value={editStartDate}
                   onChange={(e) => setEditStartDate(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
                 />
               </div>
 
@@ -937,7 +1095,7 @@ export default function HolidayPortal() {
                   required
                   value={editEndDate}
                   onChange={(e) => setEditEndDate(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
                 />
               </div>
 
@@ -947,7 +1105,7 @@ export default function HolidayPortal() {
                   rows="2"
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs text-slate-800"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
                 />
               </div>
 
@@ -955,16 +1113,16 @@ export default function HolidayPortal() {
                 <button
                   type="button"
                   onClick={() => setEditingRequest(null)}
-                  className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 rounded-xl transition"
+                  className="flex-1 py-2 bg-slate-100 font-bold text-slate-700 rounded-xl"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingEdit}
-                  className="flex-1 py-2 bg-purple-600 hover:bg-purple-700 font-bold text-white rounded-xl transition shadow-2xs"
+                  className="flex-1 py-2 bg-purple-600 font-bold text-white rounded-xl"
                 >
-                  {isSavingEdit ? 'Saving...' : 'Update Request'}
+                  {isSavingEdit ? 'Saving...' : 'Update'}
                 </button>
               </div>
             </form>

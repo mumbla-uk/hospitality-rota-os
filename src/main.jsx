@@ -9,7 +9,7 @@ import SubAccountPortal from './SubAccountPortal.jsx';
 const path = window.location.pathname;
 const isDeveloperRoute = path.startsWith('/admin');
 const isHolidayRoute = path.startsWith('/holidays');
-const isSubAccountRoute = path.startsWith('/subaccount');
+const isUserLoginRoute = path.startsWith('/userlogin') || path.startsWith('/subaccount');
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
@@ -22,7 +22,7 @@ createRoot(document.getElementById('root')).render(
       />
     ) : isHolidayRoute ? (
       <HolidayPortal />
-    ) : isSubAccountRoute ? (
+    ) : isUserLoginRoute ? (
       <SubAccountPortal />
     ) : (
       <App />

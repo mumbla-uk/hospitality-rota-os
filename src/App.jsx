@@ -37,7 +37,9 @@ import {
   Rows4,
   Calendar as CalendarIcon,
   Smartphone,
-  Columns3
+  Columns3,
+  FileSpreadsheet,
+  Ban
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { supabase } from './supabase';
@@ -57,6 +59,14 @@ const ON_COST_PRESETS = [
   { id: 'CUSTOM', label: 'Custom Total On-Cost %', pct: null }
 ];
 
+const PALE_BLUE_DEFAULT_CATEGORY = {
+  id: 'DEFAULT',
+  label: 'Default',
+  color: '#3B82F6',
+  bg: '#EFF6FF',
+  text: '#1E3A8A'
+};
+
 const BLANK_CATEGORIES = [];
 
 const BLANK_PRESETS_BY_DAY = {
@@ -70,17 +80,21 @@ const BLANK_PRESETS_BY_DAY = {
   sun: []
 };
 
-const DEFAULT_BENCHMARKS = {
-  hours: { mon: 9, tue: 9, wed: 17, thu: 26, fri: 27, sat: 34, sun: 18 },
-  staffCount: { mon: 1, tue: 1, wed: 2, thu: 3, fri: 3, sat: 4, sun: 2 }
+const BLANK_BENCHMARKS = {
+  hours: { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 },
+  staffCount: { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 }
 };
 
 const DEFAULT_BREAK_RULES = {
   paid: false,
-  tiers: [
-    { minHours: 6, breakMinutes: 20 },
-    { minHours: 12.01, breakMinutes: 45 }
-  ]
+  tiers: []
+};
+
+const DEFAULT_HOLIDAY_RULES = {
+  maxPerDay: 2,
+  allowConsecutiveWeekends: false,
+  leadTimeShortDays: 7,
+  leadTimeLongDays: 14
 };
 
 const BLANK_SHIFTS = {
@@ -185,8 +199,11 @@ const format12Hour = (timeStr) => {
   return `${h}${mStr !== '00' ? `:${mStr}` : ''}${ampm}`;
 };
 
+const isNonWorkedMarker = (shift) =>
+  Boolean(shift?.isOff || shift?.isHoliday || shift?.isPaidHoliday || shift?.isUnpaidLeave || shift?.isSsp);
+
 const getShiftHoursBreakdown = (shift, breakRules = DEFAULT_BREAK_RULES, isSalaried = false) => {
-  if (!shift || shift.isOff || shift.isHoliday || shift.isPaidHoliday || !shift.start || !shift.end) {
+  if (!shift || isNonWorkedMarker(shift) || !shift.start || !shift.end) {
     return { rawHours: 0, breakMinutes: 0, paidHours: 0 };
   }
   const [sH, sM] = shift.start.split(':').map(Number);
@@ -440,12 +457,12 @@ export default function App() {
   };
 
   const [venueStaffList, setVenueStaffList] = useState([]);
-  const [subAccounts, setSubAccounts] = useState([]);
   const [categories, setCategories] = useState(BLANK_CATEGORIES);
   const [presetsByDay, setPresetsByDay] = useState(BLANK_PRESETS_BY_DAY);
   const [shiftDisplayMode, setShiftDisplayMode] = useState('TIME');
-  const [benchmarks, setBenchmarks] = useState(DEFAULT_BENCHMARKS);
+  const [benchmarks, setBenchmarks] = useState(BLANK_BENCHMARKS);
   const [breakRules, setBreakRules] = useState(DEFAULT_BREAK_RULES);
+  const [holidayRules, setHolidayRules] = useState(DEFAULT_HOLIDAY_RULES);
 
   const [staff, setStaff] = useState([]);
   const [grossSales, setGrossSales] = useState(BLANK_SALES);
@@ -464,8 +481,9 @@ export default function App() {
   const [customEnd, setCustomEnd] = useState('01:00');
   const [customCategory, setCustomCategory] = useState('');
 
-  const [showPdfModal, setShowPdfModal] = useState(false);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
+  const [downloadFormat, setDownloadFormat] = useState('PDF');
+  const [isExporting, setIsExporting] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState('STAFF');
@@ -474,7 +492,7 @@ export default function App() {
   const [gmSortBy, setGmSortBy] = useState('SUBMISSION');
   const [gmFilter, setGmFilter] = useState('ALL');
   const [copiedStaffLink, setCopiedStaffLink] = useState(false);
-  const [copiedSubLink, setCopiedSubLink] = useState(false);
+  const [copiedPinLink, setCopiedPinLink] = useState(false);
 
   const [showDateLocker, setShowDateLocker] = useState(false);
   const [newLockDate, setNewLockDate] = useState('');
@@ -483,6 +501,8 @@ export default function App() {
   const [newStaffName, setNewStaffName] = useState('');
   const [newStaffPhone, setNewStaffPhone] = useState('');
   const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffPin, setNewStaffPin] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState('user');
   const [newStaffRate, setNewStaffRate] = useState('13.00');
   const [newStaffTargetHours, setNewStaffTargetHours] = useState('35');
   const [newStaffIsSalaried, setNewStaffIsSalaried] = useState(false);
@@ -492,14 +512,12 @@ export default function App() {
   const [newStaffOnCostPreset, setNewStaffOnCostPreset] = useState('DEFAULT');
   const [newStaffCustomOnCost, setNewStaffCustomOnCost] = useState('28.4');
 
-  const [newSubName, setNewSubName] = useState('');
-  const [newSubUsername, setNewSubUsername] = useState('');
-  const [newSubPasscode, setNewSubPasscode] = useState('');
-
   const [editingStaffMember, setEditingStaffMember] = useState(null);
   const [editStaffName, setEditStaffName] = useState('');
   const [editStaffPhone, setEditStaffPhone] = useState('');
   const [editStaffEmail, setEditStaffEmail] = useState('');
+  const [editStaffPin, setEditStaffPin] = useState('');
+  const [editStaffRole, setEditStaffRole] = useState('user');
   const [editStaffIsSalaried, setEditStaffIsSalaried] = useState(false);
   const [editStaffSalary, setEditStaffSalary] = useState('34000');
   const [editStaffContractHours, setEditStaffContractHours] = useState('45');
@@ -519,13 +537,52 @@ export default function App() {
 
   const [editingCategoryId, setEditingCategoryId] = useState(null);
   const [editCategoryLabel, setEditCategoryLabel] = useState('');
-  const [editCategoryColor, setEditCategoryColor] = useState('#8B5CF6');
+  const [editCategoryColor, setEditCategoryColor] = useState('#3B82F6');
   const [newCatLabel, setNewCatLabel] = useState('');
-  const [newCatColor, setNewCatColor] = useState('#8B5CF6');
+  const [newCatColor, setNewCatColor] = useState('#3B82F6');
 
   const venueId = activeVenue?.id || '';
   const configRecordId = `${venueId}_config`;
   const isPublished = draftStatus === 'published';
+
+  const hasAnyAdmin = useMemo(() => {
+    return venueStaffList.some(
+      (s) => s.is_active !== false && (s.access_role || 'user') === 'admin'
+    );
+  }, [venueStaffList]);
+
+  const handleQuickAddSelfAsAdmin = async () => {
+    if (!activeVenue || !supabase) return;
+    const ownerDisplayName = `${activeVenue.first_name || ''} ${activeVenue.last_name || ''}`.trim() || activeVenue.username || 'Admin';
+    const suggestedPin = String(Math.floor(1000 + Math.random() * 9000));
+    const pin = prompt(`Set your 4-digit PIN as ${ownerDisplayName} (Admin):`, suggestedPin);
+    if (!pin) return;
+    const cleanPin = pin.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin.length !== 4) {
+      alert('PIN must be 4 digits.');
+      return;
+    }
+
+    const id = `${venueId}_owner_${Date.now()}`;
+    await supabase.from('venue_staff').insert({
+      id,
+      venue_id: venueId,
+      name: ownerDisplayName,
+      email: activeVenue.email || null,
+      pin_code: cleanPin,
+      access_role: 'admin',
+      is_cover_only: false,
+      is_salaried: true,
+      annual_salary: 0,
+      contract_hours: 40,
+      rate: 0,
+      target_weekly_hours: 40,
+      availability: { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
+      is_active: true,
+      display_order: 0
+    });
+    fetchVenueStaffAndConfig();
+  };
 
   const weekPickerDays = useMemo(() => {
     const y = pickerMonthDate.getFullYear();
@@ -561,11 +618,28 @@ export default function App() {
     setTimeout(() => setCopiedStaffLink(false), 2500);
   };
 
-  const handleCopySubAccountLink = () => {
-    const link = `${window.location.origin}/subaccount`;
+  const handleCopyPinPortalLink = () => {
+    const slug = activeVenue?.holiday_slug || '';
+    const link = `${window.location.origin}/userlogin?venue=${slug}`;
     navigator.clipboard.writeText(link);
-    setCopiedSubLink(true);
-    setTimeout(() => setCopiedSubLink(false), 2500);
+    setCopiedPinLink(true);
+    setTimeout(() => setCopiedPinLink(false), 2500);
+  };
+
+  const saveVenueSettingsToDb = async (patch) => {
+    if (!supabase || !venueId) return;
+    const payload = {
+      id: configRecordId,
+      venue_id: venueId,
+      ...patch
+    };
+    const { error } = await supabase
+      .from('venue_settings')
+      .upsert(payload, { onConflict: 'venue_id' });
+
+    if (error) {
+      await supabase.from('venue_settings').upsert(payload, { onConflict: 'id' });
+    }
   };
 
   const fetchVenueStaffAndConfig = async () => {
@@ -581,33 +655,36 @@ export default function App() {
       setVenueStaffList(staffData);
     }
 
-    const { data: subData } = await supabase
-      .from('venue_sub_accounts')
-      .select('*')
-      .eq('venue_id', venueId)
-      .order('created_at', { ascending: false });
-
-    if (subData) {
-      setSubAccounts(subData);
-    }
-
     const { data: configData } = await supabase
       .from('venue_settings')
       .select('*')
-      .eq('id', configRecordId)
+      .eq('venue_id', venueId)
       .maybeSingle();
 
     if (configData) {
       setPresetsByDay(configData.presets_by_day || BLANK_PRESETS_BY_DAY);
       setCategories(configData.shift_categories || BLANK_CATEGORIES);
-      if (configData.shift_display_mode) setShiftDisplayMode(configData.shift_display_mode);
-      if (configData.break_rules) setBreakRules(configData.break_rules);
-      if (configData.standard_daily_hours && configData.standard_staff_count) {
-        setBenchmarks({
-          hours: configData.standard_daily_hours,
-          staffCount: configData.standard_staff_count
-        });
-      }
+      setShiftDisplayMode(configData.shift_display_mode || 'TIME');
+      setBreakRules(configData.break_rules || DEFAULT_BREAK_RULES);
+      setHolidayRules({
+        ...DEFAULT_HOLIDAY_RULES,
+        ...(configData.holiday_rules || {})
+      });
+      setBenchmarks(
+        configData.standard_daily_hours && configData.standard_staff_count
+          ? {
+              hours: configData.standard_daily_hours,
+              staffCount: configData.standard_staff_count
+            }
+          : BLANK_BENCHMARKS
+      );
+    } else {
+      setPresetsByDay(BLANK_PRESETS_BY_DAY);
+      setCategories(BLANK_CATEGORIES);
+      setShiftDisplayMode('TIME');
+      setBreakRules(DEFAULT_BREAK_RULES);
+      setHolidayRules(DEFAULT_HOLIDAY_RULES);
+      setBenchmarks(BLANK_BENCHMARKS);
     }
   };
 
@@ -722,6 +799,8 @@ export default function App() {
           name: member.name,
           phone: member.phone || '',
           email: member.email || '',
+          pinCode: member.pin_code || '',
+          accessRole: member.access_role || 'user',
           isCoverOnly: member.is_cover_only || false,
           availability: member.availability || { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
           isSalaried: member.is_salaried,
@@ -889,7 +968,7 @@ export default function App() {
           return;
         }
         const breakdown = getShiftHoursBreakdown(s, breakRules, member.isSalaried);
-        if (!holiday && s && !s.isOff && !s.isPaidHoliday) {
+        if (!holiday && s && !isNonWorkedMarker(s)) {
           paidHours += breakdown.paidHours;
           rawHoursTotal += breakdown.rawHours;
           shiftsCount++;
@@ -943,7 +1022,7 @@ export default function App() {
         const holiday = getStaffHolidayDetails(m.id, d.isoDate);
         const s = m.shifts[d.key];
         const breakdown = getShiftHoursBreakdown(s, breakRules, m.isSalaried);
-        if (!holiday && s && !s.isOff && !s.isPaidHoliday) {
+        if (!holiday && s && !isNonWorkedMarker(s)) {
           dayHours += breakdown.paidHours;
           dayStaffCount++;
           const hourlyLoadedRate = m.totalHours > 0 ? m.totalCost / m.totalHours : m.effectiveRate;
@@ -1016,7 +1095,7 @@ export default function App() {
       currentViewWeek.daysArray.forEach((d) => {
         const holiday = getStaffHolidayDetails(ps.id, d.isoDate);
         const sh = (ps.shifts || {})[d.key];
-        if (!holiday && sh && !sh.isOff && !sh.isPaidHoliday) {
+        if (!holiday && sh && !isNonWorkedMarker(sh)) {
           pHrs += getShiftHoursBreakdown(sh, breakRules, isSal).paidHours;
         }
       });
@@ -1090,16 +1169,21 @@ export default function App() {
     updateShift(activeCell.staffId, activeCell.dayKey, {
       start: customStart,
       end: customEnd,
-      categoryId: customCategory || categories[0]?.id || 'SHIFT'
+      categoryId: customCategory || 'DEFAULT'
     });
   };
 
+  // Single pale-blue Default when no custom category is set/matched
   const getCategoryConfig = (catId) => {
-    return categories.find(c => c.id === catId) || { id: 'DEFAULT', label: 'Shift', color: '#8B5CF6', bg: '#F5F3FF', text: '#4C1D95' };
+    if (!catId || catId === 'DEFAULT') return PALE_BLUE_DEFAULT_CATEGORY;
+    return categories.find(c => c.id === catId) || PALE_BLUE_DEFAULT_CATEGORY;
   };
 
   const getShiftCardDisplayText = (shift) => {
     if (!shift) return '';
+    if (shift.isUnpaidLeave) return 'Unpaid Leave';
+    if (shift.isSsp) return 'SSP 🤒';
+    if (shift.isPaidHoliday) return 'Paid Holiday';
     if (shiftDisplayMode === 'LABEL' && shift.label) {
       return shift.label;
     }
@@ -1138,8 +1222,130 @@ export default function App() {
     setShowSettings(false);
   };
 
+  const handleExportExcel = (type) => {
+    setIsExporting(true);
+    try {
+      const rows = [];
+      const vName = activeVenue?.venue_name || 'Venue';
+      rows.push([`${vName} - ${currentViewWeek.weekId} (${activeMode}) - ${type}`]);
+      rows.push([]);
+
+      rows.push([
+        'Team Member',
+        ...currentViewWeek.daysArray.map((d) => `${d.label} ${d.date} ${d.month}`),
+        'Weekly Paid Hours'
+      ]);
+
+      staff.forEach((member) => {
+        const stat = calculations.staffStats.find((s) => s.id === member.id);
+        const dayVals = currentViewWeek.daysArray.map((day) => {
+          const hol = getStaffHolidayDetails(member.id, day.isoDate);
+          const sh = member.shifts[day.key];
+          if (hol) return `Holiday (${hol.status})`;
+          if (sh?.isPaidHoliday) return 'Paid Holiday';
+          if (sh?.isUnpaidLeave) return 'Unpaid Leave';
+          if (sh?.isSsp) return 'SSP (Sick)';
+          if (!sh || sh.isOff) return 'OFF';
+          return getShiftCardDisplayText(sh);
+        });
+        rows.push([member.name, ...dayVals, stat?.totalHours || 0]);
+      });
+
+      if (type !== 'STAFF') {
+        rows.push([]);
+        rows.push([
+          'Daily Paid Hours',
+          ...currentViewWeek.daysArray.map((d) => calculations.dailyMetrics[d.key].hours),
+          calculations.totalWeeklyHours
+        ]);
+        rows.push([
+          'Gross Takings (GBP)',
+          ...currentViewWeek.daysArray.map((d) => calculations.dailyMetrics[d.key].grossSales.toFixed(2)),
+          calculations.totalWeeklyGrossSales.toFixed(2)
+        ]);
+        rows.push([
+          'Net Sales (GBP)',
+          ...currentViewWeek.daysArray.map((d) => calculations.dailyMetrics[d.key].netSales.toFixed(2)),
+          calculations.totalWeeklyNetSales.toFixed(2)
+        ]);
+        rows.push([
+          'Loaded Labour %',
+          ...currentViewWeek.daysArray.map((d) => `${calculations.dailyMetrics[d.key].labourPct.toFixed(1)}%`),
+          `${calculations.overallLabourPct.toFixed(1)}%`
+        ]);
+
+        rows.push([]);
+        rows.push(['PAYROLL BREAKDOWN']);
+        rows.push(['Staff', 'Paid Hours', 'Hourly Rate', 'Base Pay', 'ER NI', 'Pension', 'Holiday Accrual', 'Basis', 'Total Employer Cost']);
+        calculations.staffStats.forEach((s) => {
+          rows.push([
+            s.name,
+            s.totalHours,
+            s.effectiveRate.toFixed(2),
+            s.gross.toFixed(2),
+            s.ni.toFixed(2),
+            s.pension.toFixed(2),
+            s.holiday.toFixed(2),
+            s.basisLabel,
+            s.totalCost.toFixed(2)
+          ]);
+        });
+        rows.push([
+          'TOTALS',
+          calculations.totalWeeklyHours,
+          '',
+          calculations.totalGrossWage.toFixed(2),
+          calculations.totalNi.toFixed(2),
+          calculations.totalPension.toFixed(2),
+          calculations.totalHolidayAccrual.toFixed(2),
+          '',
+          calculations.totalEmployerCost.toFixed(2)
+        ]);
+      }
+
+      if (type === 'VARIANCE_REPORT' && projectedSummary) {
+        rows.push([]);
+        rows.push(['ACTUAL VS PROJECTED VARIANCE']);
+        rows.push(['Metric', 'Projected', 'Actual', 'Variance']);
+        rows.push([
+          'Gross Takings',
+          projectedSummary.projGrossSales.toFixed(2),
+          calculations.totalWeeklyGrossSales.toFixed(2),
+          (calculations.totalWeeklyGrossSales - projectedSummary.projGrossSales).toFixed(2)
+        ]);
+        rows.push([
+          'Net Sales',
+          projectedSummary.projNetSales.toFixed(2),
+          calculations.totalWeeklyNetSales.toFixed(2),
+          (calculations.totalWeeklyNetSales - projectedSummary.projNetSales).toFixed(2)
+        ]);
+        rows.push([
+          'Total Loaded Labour Cost',
+          projectedSummary.totalEmployerCost.toFixed(2),
+          calculations.totalEmployerCost.toFixed(2),
+          (calculations.totalEmployerCost - projectedSummary.totalEmployerCost).toFixed(2)
+        ]);
+      }
+
+      const csvContent = rows
+        .map((r) => r.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${venueId}-${activeMode}-${currentViewWeek.weekId}-${type}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsExporting(false);
+      setShowDownloadModal(false);
+    }
+  };
+
   const handleExportPdf = (type) => {
-    setIsExportingPdf(true);
+    setIsExporting(true);
 
     try {
       const pdf = new jsPDF({
@@ -1152,9 +1358,10 @@ export default function App() {
       const pageHeight = 210;
       const margin = 12;
       const contentWidth = pageWidth - margin * 2;
+      const bottomLimit = pageHeight - margin;
 
       const hexToRgb = (hex) => {
-        const clean = (hex || '#8B5CF6').replace('#', '');
+        const clean = (hex || '#3B82F6').replace('#', '');
         const bigint = parseInt(clean, 16);
         return [(bigint >> 16) & 255, (bigint >> 8) & 255, bigint & 255];
       };
@@ -1162,58 +1369,67 @@ export default function App() {
       const weekRangeStr = `${currentViewWeek.daysArray[0].date} ${currentViewWeek.daysArray[0].month} – ${currentViewWeek.daysArray[6].date} ${currentViewWeek.daysArray[6].month} ${currentViewWeek.year}`;
       const vNameUpper = (activeVenue?.venue_name || 'VENUE').toUpperCase();
 
-      pdf.setFillColor(15, 23, 42);
-      pdf.roundedRect(margin, margin, contentWidth, 16, 2, 2, 'F');
-
-      pdf.setTextColor(255, 255, 255);
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(13);
-      pdf.text(`${vNameUpper}  |  ${currentViewWeek.weekId} (${activeMode})`, margin + 5, margin + 7);
-
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8.5);
-      pdf.setTextColor(203, 213, 225);
-      pdf.text(
-        type === 'STAFF'
-          ? `Staff Floor Schedule  •  ${weekRangeStr}`
-          : type === 'VARIANCE_REPORT'
-          ? `Actual Financial Breakdown & Projected Comparison (Page 1 of 2)  •  ${weekRangeStr}`
-          : `Complete Commercial Rota & Itemized Payroll Breakdown  •  ${weekRangeStr}`,
-        margin + 5,
-        margin + 12.5
-      );
-
-      let curY = margin + 21;
       const staffColW = 35;
       const dayColW = (contentWidth - staffColW) / 7;
       const headerH = 10;
-      const rowH = 12.5;
+      const rowH = staff.length > 14 ? 9.5 : 11.5;
 
-      pdf.setFillColor(241, 245, 249);
-      pdf.setDrawColor(203, 213, 225);
-      pdf.rect(margin, curY, contentWidth, headerH, 'FD');
-
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(8);
-      pdf.setTextColor(71, 85, 105);
-      pdf.text('TEAM MEMBER', margin + 3, curY + 6.5);
-
-      currentViewWeek.daysArray.forEach((day, idx) => {
-        const x = margin + staffColW + idx * dayColW;
-        pdf.line(x, curY, x, curY + headerH);
+      const drawBanner = (subtitle) => {
+        pdf.setFillColor(15, 23, 42);
+        pdf.roundedRect(margin, margin, contentWidth, 15, 2, 2, 'F');
+        pdf.setTextColor(255, 255, 255);
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(7.5);
-        pdf.setTextColor(100, 116, 139);
-        pdf.text(day.label, x + 3, curY + 4.2);
+        pdf.setFontSize(12);
+        pdf.text(`${vNameUpper}  |  ${currentViewWeek.weekId} (${activeMode})`, margin + 5, margin + 6.5);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8);
+        pdf.setTextColor(203, 213, 225);
+        pdf.text(subtitle, margin + 5, margin + 11.8);
+        return margin + 19;
+      };
 
-        pdf.setFontSize(8.5);
-        pdf.setTextColor(15, 23, 42);
-        pdf.text(`${day.date} ${day.month}`, x + 3, curY + 8.5);
-      });
+      const drawRotaTableHeader = (yPos) => {
+        pdf.setFillColor(241, 245, 249);
+        pdf.setDrawColor(203, 213, 225);
+        pdf.rect(margin, yPos, contentWidth, headerH, 'FD');
 
-      curY += headerH;
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8);
+        pdf.setTextColor(71, 85, 105);
+        pdf.text('TEAM MEMBER', margin + 3, yPos + 6.5);
+
+        currentViewWeek.daysArray.forEach((day, idx) => {
+          const x = margin + staffColW + idx * dayColW;
+          pdf.line(x, yPos, x, yPos + headerH);
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(7.5);
+          pdf.setTextColor(100, 116, 139);
+          pdf.text(day.label, x + 3, yPos + 4.2);
+
+          pdf.setFontSize(8.5);
+          pdf.setTextColor(15, 23, 42);
+          pdf.text(`${day.date} ${day.month}`, x + 3, yPos + 8.5);
+        });
+
+        return yPos + headerH;
+      };
+
+      let curY = drawBanner(
+        type === 'STAFF'
+          ? `Staff Floor Schedule  •  ${weekRangeStr}`
+          : type === 'VARIANCE_REPORT'
+          ? `Actual Financial Breakdown & Projected Comparison  •  ${weekRangeStr}`
+          : `Complete Commercial Rota & Itemized Payroll Breakdown  •  ${weekRangeStr}`
+      );
+      curY = drawRotaTableHeader(curY);
 
       staff.forEach((member) => {
+        if (curY + rowH > bottomLimit - 6) {
+          pdf.addPage();
+          curY = drawBanner(`${vNameUpper}  |  ${currentViewWeek.weekId} (Continued)  •  ${weekRangeStr}`);
+          curY = drawRotaTableHeader(curY);
+        }
+
         const stat = calculations.staffStats.find((s) => s.id === member.id);
 
         pdf.setFillColor(255, 255, 255);
@@ -1221,14 +1437,14 @@ export default function App() {
         pdf.rect(margin, curY, contentWidth, rowH, 'FD');
 
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(9);
+        pdf.setFontSize(8.5);
         pdf.setTextColor(15, 23, 42);
-        pdf.text(member.name, margin + 3, curY + 5.5);
+        pdf.text(member.name, margin + 3, curY + rowH * 0.46);
 
         pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(7);
+        pdf.setFontSize(6.8);
         pdf.setTextColor(100, 116, 139);
-        pdf.text(`${stat?.shiftsCount || 0} shifts • ${stat?.totalHours || 0} hrs`, margin + 3, curY + 9.8);
+        pdf.text(`${stat?.shiftsCount || 0} sh • ${stat?.totalHours || 0}h`, margin + 3, curY + rowH * 0.82);
 
         currentViewWeek.daysArray.forEach((day, idx) => {
           const x = margin + staffColW + idx * dayColW;
@@ -1241,67 +1457,69 @@ export default function App() {
           if (holiday) {
             const isApp = holiday.status === 'approved';
             pdf.setFillColor(isApp ? 236 : 255, isApp ? 253 : 251, isApp ? 245 : 235);
-            pdf.roundedRect(x + 1.5, curY + 1.2, dayColW - 3, rowH - 2.4, 1.2, 1.2, 'F');
+            pdf.roundedRect(x + 1.5, curY + 1, dayColW - 3, rowH - 2, 1.2, 1.2, 'F');
             pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(7.5);
+            pdf.setFontSize(7.2);
             pdf.setTextColor(isApp ? 6 : 146, isApp ? 95 : 64, isApp ? 70 : 14);
-            pdf.text('Holiday', x + 3.5, curY + 5.8);
-            pdf.setFontSize(6);
-            pdf.text(isApp ? 'APPROVED' : 'PENDING', x + 3.5, curY + 9.5);
+            pdf.text(`Holiday (${isApp ? 'APPR' : 'PEND'})`, x + 3, curY + rowH * 0.62);
           } else if (shift?.isPaidHoliday) {
             pdf.setFillColor(240, 249, 255);
-            pdf.roundedRect(x + 1.5, curY + 1.2, dayColW - 3, rowH - 2.4, 1.2, 1.2, 'F');
+            pdf.roundedRect(x + 1.5, curY + 1, dayColW - 3, rowH - 2, 1.2, 1.2, 'F');
             pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(7.5);
+            pdf.setFontSize(7.2);
             pdf.setTextColor(12, 74, 110);
-            pdf.text('Paid Holiday', x + 3, curY + 5.8);
-            pdf.setFontSize(6);
-            pdf.text('ACCRUAL COVERED', x + 3, curY + 9.5);
+            pdf.text('Paid Holiday', x + 3, curY + rowH * 0.62);
+          } else if (shift?.isUnpaidLeave) {
+            pdf.setFillColor(248, 250, 252);
+            pdf.roundedRect(x + 1.5, curY + 1, dayColW - 3, rowH - 2, 1.2, 1.2, 'F');
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(7.2);
+            pdf.setTextColor(71, 85, 105);
+            pdf.text('Unpaid Leave', x + 3, curY + rowH * 0.62);
+          } else if (shift?.isSsp) {
+            pdf.setFillColor(254, 242, 242);
+            pdf.roundedRect(x + 1.5, curY + 1, dayColW - 3, rowH - 2, 1.2, 1.2, 'F');
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(7.2);
+            pdf.setTextColor(153, 27, 27);
+            pdf.text('SSP (Sick)', x + 3, curY + rowH * 0.62);
           } else if (isOff) {
             pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(8);
+            pdf.setFontSize(7.5);
             pdf.setTextColor(148, 163, 184);
-            pdf.text('OFF', x + dayColW / 2 - 3, curY + 7.5);
+            pdf.text('OFF', x + dayColW / 2 - 3, curY + rowH * 0.62);
           } else {
             const cat = getCategoryConfig(shift.categoryId);
             const [r, g, b] = hexToRgb(cat.color);
             const breakdown = getShiftHoursBreakdown(shift, breakRules, member.isSalaried);
 
-            pdf.setFillColor(248, 250, 252);
-            pdf.roundedRect(x + 1.5, curY + 1.2, dayColW - 3, rowH - 2.4, 1.2, 1.2, 'F');
+            pdf.setFillColor(239, 246, 255);
+            pdf.roundedRect(x + 1.5, curY + 1, dayColW - 3, rowH - 2, 1.2, 1.2, 'F');
             pdf.setFillColor(r, g, b);
-            pdf.rect(x + 1.5, curY + 1.2, 1.3, rowH - 2.4, 'F');
+            pdf.rect(x + 1.5, curY + 1, 1.3, rowH - 2, 'F');
 
             pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(7.8);
+            pdf.setFontSize(7.5);
             pdf.setTextColor(15, 23, 42);
-            pdf.text(getShiftCardDisplayText(shift), x + 4, curY + 5.8);
+            pdf.text(getShiftCardDisplayText(shift), x + 4, curY + rowH * 0.48);
 
             pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(6.6);
+            pdf.setFontSize(6.3);
             pdf.setTextColor(100, 116, 139);
-            const brkNote = breakdown.breakMinutes > 0
-              ? ` (${breakdown.breakMinutes}m ${breakRules.paid ? 'paid' : 'unpaid'} brk)`
-              : '';
-            pdf.text(`${breakdown.paidHours}h${brkNote}`, x + 4, curY + 9.6);
+            const brkNote = breakdown.breakMinutes > 0 ? ` (${breakdown.breakMinutes}m brk)` : '';
+            pdf.text(`${breakdown.paidHours}h${brkNote}`, x + 4, curY + rowH * 0.84);
           }
         });
 
         curY += rowH;
       });
 
-      if (type === 'STAFF') {
-        pdf.setFont('helvetica', 'italic');
-        pdf.setFontSize(7.5);
-        pdf.setTextColor(100, 116, 139);
-        pdf.text(
-          `Generated ${new Date().toLocaleDateString('en-GB')}  •  Please notify management immediately of any shift queries.`,
-          margin,
-          curY + 6
-        );
-      }
-
       if (type === 'FINANCIAL' || type === 'VARIANCE_REPORT') {
+        if (curY + 26 > bottomLimit) {
+          pdf.addPage();
+          curY = margin;
+        }
+
         const kpiRows = [
           {
             label: 'Daily Paid Hours',
@@ -1328,25 +1546,25 @@ export default function App() {
         kpiRows.forEach((row) => {
           pdf.setFillColor(248, 250, 252);
           pdf.setDrawColor(226, 232, 240);
-          pdf.rect(margin, curY, contentWidth, 6, 'FD');
+          pdf.rect(margin, curY, contentWidth, 5.8, 'FD');
 
           pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(6.8);
+          pdf.setFontSize(6.6);
           pdf.setTextColor(71, 85, 105);
-          pdf.text(row.label.toUpperCase(), margin + 3, curY + 4);
+          pdf.text(row.label.toUpperCase(), margin + 3, curY + 3.9);
 
           row.values.forEach((val, idx) => {
             const x = margin + staffColW + idx * dayColW;
-            pdf.line(x, curY, x, curY + 6);
+            pdf.line(x, curY, x, curY + 5.8);
             pdf.setTextColor(15, 23, 42);
-            pdf.text(val, x + 3, curY + 4);
+            pdf.text(val, x + 3, curY + 3.9);
           });
-          curY += 6;
+          curY += 5.8;
         });
 
         curY += 5;
 
-        if (curY > pageHeight - 65) {
+        if (curY + 32 > bottomLimit) {
           pdf.addPage();
           curY = margin;
         }
@@ -1379,30 +1597,24 @@ export default function App() {
           const bx = margin + idx * (boxW + 3);
           pdf.setFillColor(248, 250, 252);
           pdf.setDrawColor(203, 213, 225);
-          pdf.roundedRect(bx, curY, boxW, 16, 1.5, 1.5, 'FD');
+          pdf.roundedRect(bx, curY, boxW, 15, 1.5, 1.5, 'FD');
 
           pdf.setFont('helvetica', 'bold');
           pdf.setFontSize(6.5);
           pdf.setTextColor(100, 116, 139);
-          pdf.text(box.title, bx + 3, curY + 4.5);
+          pdf.text(box.title, bx + 3, curY + 4.2);
 
-          pdf.setFontSize(10.5);
+          pdf.setFontSize(10);
           pdf.setTextColor(15, 23, 42);
-          pdf.text(box.value, bx + 3, curY + 10.5);
+          pdf.text(box.value, bx + 3, curY + 9.8);
 
           pdf.setFont('helvetica', 'normal');
-          pdf.setFontSize(6.5);
+          pdf.setFontSize(6.3);
           pdf.setTextColor(71, 85, 105);
-          pdf.text(box.sub, bx + 3, curY + 14.3);
+          pdf.text(box.sub, bx + 3, curY + 13.5);
         });
 
-        curY += 20;
-
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(8.5);
-        pdf.setTextColor(15, 23, 42);
-        pdf.text('ITEMIZED COMMERCIAL PAYROLL BREAKDOWN BY EMPLOYEE & CATEGORY', margin, curY + 2.5);
-        curY += 4.5;
+        curY += 19;
 
         const pCols = [
           { label: 'STAFF', w: 42 },
@@ -1416,21 +1628,45 @@ export default function App() {
           { label: 'TOTAL COST', w: contentWidth - 241 }
         ];
 
-        pdf.setFillColor(15, 23, 42);
-        pdf.rect(margin, curY, contentWidth, 6, 'F');
-        pdf.setFontSize(6.2);
-        pdf.setTextColor(255, 255, 255);
-        let px = margin;
-        pCols.forEach((col) => {
-          pdf.text(col.label, px + 2, curY + 4);
-          px += col.w;
-        });
-        curY += 6;
+        const drawPayrollHeader = (yPos, continued = false) => {
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(8.5);
+          pdf.setTextColor(15, 23, 42);
+          pdf.text(
+            continued
+              ? 'ITEMIZED COMMERCIAL PAYROLL BREAKDOWN (CONTINUED)'
+              : 'ITEMIZED COMMERCIAL PAYROLL BREAKDOWN BY EMPLOYEE & CATEGORY',
+            margin,
+            yPos + 2.5
+          );
+          const nextY = yPos + 4.5;
+          pdf.setFillColor(15, 23, 42);
+          pdf.rect(margin, nextY, contentWidth, 6, 'F');
+          pdf.setFontSize(6.2);
+          pdf.setTextColor(255, 255, 255);
+          let px = margin;
+          pCols.forEach((col) => {
+            pdf.text(col.label, px + 2, nextY + 4);
+            px += col.w;
+          });
+          return nextY + 6;
+        };
+
+        if (curY + 18 > bottomLimit) {
+          pdf.addPage();
+          curY = margin;
+        }
+        curY = drawPayrollHeader(curY, false);
 
         calculations.staffStats.forEach((s) => {
+          if (curY + 6 > bottomLimit) {
+            pdf.addPage();
+            curY = drawPayrollHeader(margin, true);
+          }
+
           pdf.setFillColor(255, 255, 255);
           pdf.setDrawColor(226, 232, 240);
-          pdf.rect(margin, curY, contentWidth, 5.8, 'FD');
+          pdf.rect(margin, curY, contentWidth, 5.6, 'FD');
 
           pdf.setFont('helvetica', 'normal');
           pdf.setFontSize(7.2);
@@ -1452,14 +1688,19 @@ export default function App() {
           rowVals.forEach((val, idx) => {
             if (idx === 0 || idx === 8) pdf.setFont('helvetica', 'bold');
             else pdf.setFont('helvetica', 'normal');
-            pdf.text(val, rx + 2, curY + 4);
+            pdf.text(val, rx + 2, curY + 3.9);
             rx += pCols[idx].w;
           });
-          curY += 5.8;
+          curY += 5.6;
         });
 
+        if (curY + 7 > bottomLimit) {
+          pdf.addPage();
+          curY = drawPayrollHeader(margin, true);
+        }
+
         pdf.setFillColor(241, 245, 249);
-        pdf.rect(margin, curY, contentWidth, 6.8, 'FD');
+        pdf.rect(margin, curY, contentWidth, 6.6, 'FD');
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(7.3);
         pdf.setTextColor(15, 23, 42);
@@ -1478,7 +1719,7 @@ export default function App() {
 
         let tx = margin;
         totVals.forEach((val, idx) => {
-          pdf.text(val, tx + 2, curY + 4.6);
+          pdf.text(val, tx + 2, curY + 4.5);
           tx += pCols[idx].w;
         });
       }
@@ -1488,19 +1729,17 @@ export default function App() {
         let p2Y = margin;
 
         pdf.setFillColor(76, 29, 149);
-        pdf.roundedRect(margin, p2Y, contentWidth, 16, 2, 2, 'F');
-
+        pdf.roundedRect(margin, p2Y, contentWidth, 15, 2, 2, 'F');
         pdf.setTextColor(255, 255, 255);
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(13);
-        pdf.text(`${vNameUpper} — ACTUAL vs. PROJECTED VARIANCE  |  ${currentViewWeek.weekId}`, margin + 5, p2Y + 7);
-
+        pdf.setFontSize(12);
+        pdf.text(`${vNameUpper} — ACTUAL vs. PROJECTED VARIANCE  |  ${currentViewWeek.weekId}`, margin + 5, p2Y + 6.5);
         pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(8.5);
+        pdf.setFontSize(8);
         pdf.setTextColor(233, 213, 255);
-        pdf.text(`Page 2 of 2  •  Side-by-Side Commercial & Staff Variance Analysis  •  ${weekRangeStr}`, margin + 5, p2Y + 12.5);
+        pdf.text(`Side-by-Side Commercial & Staff Variance Analysis  •  ${weekRangeStr}`, margin + 5, p2Y + 11.8);
 
-        p2Y += 22;
+        p2Y += 20;
 
         if (!projectedSummary) {
           pdf.setFont('helvetica', 'bold');
@@ -1522,15 +1761,15 @@ export default function App() {
           ];
 
           pdf.setFillColor(15, 23, 42);
-          pdf.rect(margin, p2Y, contentWidth, 6.5, 'F');
+          pdf.rect(margin, p2Y, contentWidth, 6, 'F');
           pdf.setFontSize(7);
           pdf.setTextColor(255, 255, 255);
           let vx = margin;
           vCols.forEach((c) => {
-            pdf.text(c.label, vx + 3, p2Y + 4.3);
+            pdf.text(c.label, vx + 3, p2Y + 4);
             vx += c.w;
           });
-          p2Y += 6.5;
+          p2Y += 6;
 
           const fmtDiff = (diff, isCurrency = true, suffix = '') => {
             const sign = diff > 0 ? '+' : '';
@@ -1606,28 +1845,22 @@ export default function App() {
           varianceRows.forEach((vr) => {
             pdf.setFillColor(vr.highlight ? 245 : 255, vr.highlight ? 243 : 255, vr.highlight ? 255 : 255);
             pdf.setDrawColor(226, 232, 240);
-            pdf.rect(margin, p2Y, contentWidth, 6.2, 'FD');
+            pdf.rect(margin, p2Y, contentWidth, 5.8, 'FD');
 
             pdf.setFont('helvetica', vr.highlight ? 'bold' : 'normal');
-            pdf.setFontSize(7.5);
+            pdf.setFontSize(7.4);
             pdf.setTextColor(15, 23, 42);
 
             let cx = margin;
             [vr.metric, vr.proj, vr.act, vr.diff].forEach((val, idx) => {
               if (idx === 3) pdf.setFont('helvetica', 'bold');
-              pdf.text(val, cx + 3, p2Y + 4.3);
+              pdf.text(val, cx + 3, p2Y + 4);
               cx += vCols[idx].w;
             });
-            p2Y += 6.2;
+            p2Y += 5.8;
           });
 
-          p2Y += 8;
-
-          pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(9);
-          pdf.setTextColor(15, 23, 42);
-          pdf.text('2. STAFF-BY-STAFF HOURS & COST VARIANCE', margin, p2Y);
-          p2Y += 4;
+          p2Y += 7;
 
           const sCols = [
             { label: 'TEAM MEMBER', w: 55 },
@@ -1639,16 +1872,35 @@ export default function App() {
             { label: 'COST VARIANCE', w: contentWidth - 235 }
           ];
 
-          pdf.setFillColor(15, 23, 42);
-          pdf.rect(margin, p2Y, contentWidth, 6.5, 'F');
-          pdf.setFontSize(6.5);
-          pdf.setTextColor(255, 255, 255);
-          let sx = margin;
-          sCols.forEach((c) => {
-            pdf.text(c.label, sx + 2.5, p2Y + 4.3);
-            sx += c.w;
-          });
-          p2Y += 6.5;
+          const drawStaffVarianceHeader = (yPos, continued = false) => {
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(9);
+            pdf.setTextColor(15, 23, 42);
+            pdf.text(
+              continued
+                ? '2. STAFF-BY-STAFF HOURS & COST VARIANCE (CONTINUED)'
+                : '2. STAFF-BY-STAFF HOURS & COST VARIANCE',
+              margin,
+              yPos
+            );
+            const nextY = yPos + 3.5;
+            pdf.setFillColor(15, 23, 42);
+            pdf.rect(margin, nextY, contentWidth, 6, 'F');
+            pdf.setFontSize(6.5);
+            pdf.setTextColor(255, 255, 255);
+            let sx = margin;
+            sCols.forEach((c) => {
+              pdf.text(c.label, sx + 2.5, nextY + 4);
+              sx += c.w;
+            });
+            return nextY + 6;
+          };
+
+          if (p2Y + 18 > bottomLimit) {
+            pdf.addPage();
+            p2Y = margin + 4;
+          }
+          p2Y = drawStaffVarianceHeader(p2Y, false);
 
           const allStaffIds = Array.from(
             new Set([
@@ -1658,6 +1910,11 @@ export default function App() {
           );
 
           allStaffIds.forEach((sid) => {
+            if (p2Y + 6 > bottomLimit) {
+              pdf.addPage();
+              p2Y = drawStaffVarianceHeader(margin + 4, true);
+            }
+
             const actStat = calculations.staffStats.find((s) => s.id === sid);
             const projStat = projectedSummary.perStaff[sid];
             const name = actStat?.name || projStat?.name || sid;
@@ -1672,10 +1929,10 @@ export default function App() {
 
             pdf.setFillColor(255, 255, 255);
             pdf.setDrawColor(226, 232, 240);
-            pdf.rect(margin, p2Y, contentWidth, 6, 'FD');
+            pdf.rect(margin, p2Y, contentWidth, 5.6, 'FD');
 
             pdf.setFont('helvetica', 'normal');
-            pdf.setFontSize(7.5);
+            pdf.setFontSize(7.4);
             pdf.setTextColor(30, 41, 59);
 
             const vals = [
@@ -1692,10 +1949,10 @@ export default function App() {
             vals.forEach((val, idx) => {
               if (idx === 0 || idx === 6) pdf.setFont('helvetica', 'bold');
               else pdf.setFont('helvetica', 'normal');
-              pdf.text(val, scx + 2.5, p2Y + 4.2);
+              pdf.text(val, scx + 2.5, p2Y + 3.9);
               scx += sCols[idx].w;
             });
-            p2Y += 6;
+            p2Y += 5.6;
           });
         }
       }
@@ -1705,8 +1962,16 @@ export default function App() {
       console.error('PDF export failed:', err);
       alert(`PDF generation failed: ${err.message}`);
     } finally {
-      setIsExportingPdf(false);
-      setShowPdfModal(false);
+      setIsExporting(false);
+      setShowDownloadModal(false);
+    }
+  };
+
+  const triggerReportDownload = (reportType) => {
+    if (downloadFormat === 'EXCEL') {
+      handleExportExcel(reportType);
+    } else {
+      handleExportPdf(reportType);
     }
   };
 
@@ -1724,6 +1989,12 @@ export default function App() {
     e.preventDefault();
     if (!newStaffName.trim() || !supabase) return;
 
+    const cleanPin = newStaffPin.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin && cleanPin.length !== 4) {
+      alert('4-digit PIN must be exactly 4 numbers.');
+      return;
+    }
+
     const id = `${venueId}_` + newStaffName.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_' + Math.floor(Math.random() * 1000);
     const order = venueStaffList.length + 1;
     const onCostPctValue = (newStaffIsCoverOnly || newStaffIsSalaried)
@@ -1736,6 +2007,8 @@ export default function App() {
       name: newStaffName.trim(),
       phone: newStaffPhone.trim() || null,
       email: newStaffEmail.trim() || null,
+      pin_code: cleanPin || String(Math.floor(1000 + Math.random() * 9000)),
+      access_role: newStaffRole,
       is_cover_only: newStaffIsCoverOnly,
       is_salaried: newStaffIsCoverOnly ? false : newStaffIsSalaried,
       annual_salary: !newStaffIsCoverOnly && newStaffIsSalaried ? Number(newStaffSalary) : 0,
@@ -1753,40 +2026,14 @@ export default function App() {
       setNewStaffName('');
       setNewStaffPhone('');
       setNewStaffEmail('');
+      setNewStaffPin('');
+      setNewStaffRole('user');
       setNewStaffOnCostPreset('DEFAULT');
       setNewStaffCustomOnCost('28.4');
       fetchVenueStaffAndConfig();
+    } else {
+      alert(error.message);
     }
-  };
-
-  const handleAddSubAccount = async (e) => {
-    e.preventDefault();
-    if (!newSubName.trim() || !newSubUsername.trim() || !newSubPasscode.trim() || !supabase) return;
-
-    const cleanUser = newSubUsername.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
-    const { error } = await supabase.from('venue_sub_accounts').insert({
-      venue_id: venueId,
-      name: newSubName.trim(),
-      username: cleanUser,
-      passcode: newSubPasscode.trim(),
-      is_active: true
-    });
-
-    if (error) {
-      alert(error.message.includes('unique') ? 'That sub-account username is already taken.' : error.message);
-      return;
-    }
-
-    setNewSubName('');
-    setNewSubUsername('');
-    setNewSubPasscode('');
-    fetchVenueStaffAndConfig();
-  };
-
-  const handleDeleteSubAccount = async (id) => {
-    if (!supabase) return;
-    await supabase.from('venue_sub_accounts').delete().eq('id', id);
-    fetchVenueStaffAndConfig();
   };
 
   const openEditStaffModal = (member) => {
@@ -1794,6 +2041,8 @@ export default function App() {
     setEditStaffName(member.name);
     setEditStaffPhone(member.phone || '');
     setEditStaffEmail(member.email || '');
+    setEditStaffPin(member.pin_code || '');
+    setEditStaffRole(member.access_role || 'user');
     setEditStaffIsSalaried(Boolean(member.is_salaried));
     setEditStaffSalary(String(member.annual_salary || '34000'));
     setEditStaffContractHours(String(member.contract_hours || '45'));
@@ -1813,6 +2062,12 @@ export default function App() {
     e.preventDefault();
     if (!editingStaffMember || !supabase) return;
 
+    const cleanPin = editStaffPin.replace(/\D/g, '').slice(0, 4);
+    if (cleanPin && cleanPin.length !== 4) {
+      alert('4-digit PIN must be 4 digits.');
+      return;
+    }
+
     const isCover = Boolean(editingStaffMember.is_cover_only);
     const onCostPctValue = isCover ? null : resolveOnCostPct(editStaffOnCostPreset, editStaffCustomOnCost);
 
@@ -1820,6 +2075,8 @@ export default function App() {
       name: editStaffName.trim(),
       phone: editStaffPhone.trim() || null,
       email: editStaffEmail.trim() || null,
+      pin_code: cleanPin || editingStaffMember.pin_code || null,
+      access_role: editStaffRole,
       is_salaried: isCover ? false : editStaffIsSalaried,
       annual_salary: !isCover && editStaffIsSalaried ? Number(editStaffSalary) : 0,
       contract_hours: !isCover && editStaffIsSalaried ? Number(editStaffContractHours) : 0,
@@ -1864,13 +2121,7 @@ export default function App() {
   const handleTogglePaidBreaks = async () => {
     const updated = { ...breakRules, paid: !breakRules.paid };
     setBreakRules(updated);
-    if (supabase) {
-      await supabase.from('venue_settings').upsert({
-        id: configRecordId,
-        venue_id: venueId,
-        break_rules: updated
-      }, { onConflict: 'id' });
-    }
+    await saveVenueSettingsToDb({ break_rules: updated });
   };
 
   const handleAddBreakTier = async (e) => {
@@ -1884,26 +2135,14 @@ export default function App() {
     const updated = { ...breakRules, tiers: updatedTiers };
 
     setBreakRules(updated);
-    if (supabase) {
-      await supabase.from('venue_settings').upsert({
-        id: configRecordId,
-        venue_id: venueId,
-        break_rules: updated
-      }, { onConflict: 'id' });
-    }
+    await saveVenueSettingsToDb({ break_rules: updated });
   };
 
   const handleRemoveBreakTier = async (idx) => {
     const updatedTiers = (breakRules.tiers || []).filter((_, i) => i !== idx);
     const updated = { ...breakRules, tiers: updatedTiers };
     setBreakRules(updated);
-    if (supabase) {
-      await supabase.from('venue_settings').upsert({
-        id: configRecordId,
-        venue_id: venueId,
-        break_rules: updated
-      }, { onConflict: 'id' });
-    }
+    await saveVenueSettingsToDb({ break_rules: updated });
   };
 
   const handleBenchmarkHourChange = (dayKey, val) => {
@@ -1923,19 +2162,22 @@ export default function App() {
   };
 
   const handleSaveBenchmarksToDb = async () => {
-    if (!supabase) return;
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
+    await saveVenueSettingsToDb({
       standard_daily_hours: benchmarks.hours,
       standard_staff_count: benchmarks.staffCount
-    }, { onConflict: 'id' });
-    alert('Benchmarks saved successfully.');
+    });
+    alert('Targets saved to venue.');
+  };
+
+  const handleSaveHolidayRulesToDb = async (e) => {
+    e.preventDefault();
+    await saveVenueSettingsToDb({ holiday_rules: holidayRules });
+    alert('Holiday rules saved to venue.');
   };
 
   const handleAddCategory = async (e) => {
     e.preventDefault();
-    if (!newCatLabel.trim() || !supabase) return;
+    if (!newCatLabel.trim()) return;
 
     const id = newCatLabel.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_' + Math.floor(10 + Math.random() * 89);
     const newCat = {
@@ -1948,11 +2190,7 @@ export default function App() {
 
     const updated = [...categories, newCat];
     setCategories(updated);
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
-      shift_categories: updated
-    }, { onConflict: 'id' });
+    await saveVenueSettingsToDb({ shift_categories: updated });
     setNewCatLabel('');
   };
 
@@ -1963,7 +2201,7 @@ export default function App() {
   };
 
   const handleSaveEditCategory = async (catId) => {
-    if (!editCategoryLabel.trim() || !supabase) return;
+    if (!editCategoryLabel.trim()) return;
 
     const updated = categories.map(c => {
       if (c.id === catId) {
@@ -1980,44 +2218,29 @@ export default function App() {
 
     setCategories(updated);
     setEditingCategoryId(null);
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
-      shift_categories: updated
-    }, { onConflict: 'id' });
+    await saveVenueSettingsToDb({ shift_categories: updated });
   };
 
   const handleRemoveCategory = async (catId) => {
-    if (!supabase) return;
     const updated = categories.filter(c => c.id !== catId);
     setCategories(updated);
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
-      shift_categories: updated
-    }, { onConflict: 'id' });
+    await saveVenueSettingsToDb({ shift_categories: updated });
   };
 
   const handleToggleShiftDisplayMode = async (nextMode) => {
     setShiftDisplayMode(nextMode);
-    if (supabase) {
-      await supabase.from('venue_settings').upsert({
-        id: configRecordId,
-        venue_id: venueId,
-        shift_display_mode: nextMode
-      }, { onConflict: 'id' });
-    }
+    await saveVenueSettingsToDb({ shift_display_mode: nextMode });
   };
 
   const handleAddPreset = async (e) => {
     e.preventDefault();
-    if (!newPresetLabel.trim() || !supabase) return;
+    if (!newPresetLabel.trim()) return;
 
     const newObj = {
       label: newPresetLabel.trim(),
       start: newPresetStart,
       end: newPresetEnd,
-      categoryId: newPresetCategory || categories[0]?.id || 'DEFAULT'
+      categoryId: newPresetCategory || 'DEFAULT'
     };
 
     const updated = {
@@ -2026,24 +2249,15 @@ export default function App() {
     };
 
     setPresetsByDay(updated);
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
-      presets_by_day: updated
-    }, { onConflict: 'id' });
+    await saveVenueSettingsToDb({ presets_by_day: updated });
     setNewPresetLabel('');
   };
 
   const handleRemovePreset = async (dayKey, index) => {
-    if (!supabase) return;
     const updatedDayList = (presetsByDay[dayKey] || []).filter((_, i) => i !== index);
     const updated = { ...presetsByDay, [dayKey]: updatedDayList };
     setPresetsByDay(updated);
-    await supabase.from('venue_settings').upsert({
-      id: configRecordId,
-      venue_id: venueId,
-      presets_by_day: updated
-    }, { onConflict: 'id' });
+    await saveVenueSettingsToDb({ presets_by_day: updated });
   };
 
   const addLockedDate = async (e) => {
@@ -2119,19 +2333,18 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-800 p-1.5 sm:p-4 select-none font-sans text-xs sm:text-sm">
-      {/* STICKY TOP HEADER */}
-      <div className="max-w-[1400px] mx-auto sticky top-1 sm:top-2 z-30 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200/80 p-2 sm:p-2.5 mb-2 sm:mb-2.5 relative">
+      {/* TOP TOOLBAR: z-40 */}
+      <div className="max-w-[1400px] mx-auto sticky top-1 sm:top-2 z-40 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200/80 p-2 sm:p-2.5 mb-2 sm:mb-2.5 relative">
         
         {/* --- MOBILE COMPACT HEADER (< 768px ONLY) --- */}
-        <div className="flex md:hidden flex-col gap-1.5">
-          {/* Line 1: Venue Name, Mode Pill, Week Picker & Icon Actions on One Line */}
-          <div className="flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1 shrink-0">
-              <span className="font-black text-slate-900 text-xs truncate max-w-[78px]">
+        <div className="flex md:hidden flex-col gap-1">
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="font-black text-slate-900 text-[11px] truncate max-w-[72px]">
                 {activeVenue.venue_name}
               </span>
 
-              <div className="flex items-center bg-slate-100 p-0.5 rounded-md text-[9px] font-extrabold">
+              <div className="flex items-center bg-slate-100 p-0.5 rounded text-[9px] font-extrabold shrink-0">
                 <button
                   onClick={() => handleSwitchMode('PROJECTED')}
                   className={`px-1.5 py-0.5 rounded transition ${
@@ -2156,30 +2369,29 @@ export default function App() {
                   setPickerMonthDate(activeDate);
                   setShowWeekCalendar(!showWeekCalendar);
                 }}
-                className="bg-slate-100 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold text-slate-700 flex items-center gap-0.5"
+                className="bg-slate-100 px-1.5 py-0.5 rounded text-[10px] font-extrabold text-slate-700 flex items-center gap-0.5 shrink-0"
               >
                 <CalendarIcon className="w-2.5 h-2.5 text-purple-600" />
                 <span>{currentViewWeek.weekId.replace(/^\d{4}-/, '')}</span>
               </button>
             </div>
 
-            {/* Single-Line Compact Icon Controls: Availability(Clock), Holiday, Lock, Settings(Cog), PDF, Logout */}
             <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={() => setShowAvailabilityOverlay(!showAvailabilityOverlay)}
-                className={`p-1.5 rounded-lg border transition ${
+                className={`p-1 rounded-md border transition ${
                   showAvailabilityOverlay
                     ? 'bg-rose-50 border-rose-200 text-rose-700'
                     : 'bg-white border-slate-200 text-slate-500'
                 }`}
                 title="Availability"
               >
-                <Clock className="w-3.5 h-3.5" />
+                <Clock className="w-3 h-3" />
               </button>
 
               <button
                 onClick={() => setShowGmPortal(true)}
-                className="px-2 py-1 rounded-lg font-bold text-[10px] bg-purple-50 text-purple-900 border border-purple-200 flex items-center gap-1"
+                className="px-1.5 py-1 rounded-md font-bold text-[10px] bg-purple-50 text-purple-900 border border-purple-200 flex items-center gap-0.5"
               >
                 <span>Holiday</span>
                 {pendingHolidayCount > 0 && (
@@ -2191,51 +2403,50 @@ export default function App() {
 
               <button
                 onClick={() => setShowDateLocker(true)}
-                className="p-1.5 rounded-lg bg-slate-50 text-slate-700 border border-slate-200"
+                className="p-1 rounded-md bg-slate-50 text-slate-700 border border-slate-200"
                 title="Lock Dates"
               >
-                <CalendarX2 className="w-3.5 h-3.5" />
+                <CalendarX2 className="w-3 h-3" />
               </button>
 
               <button
                 onClick={() => setShowSettings(true)}
-                className="p-1.5 rounded-lg bg-slate-900 text-white"
+                className="p-1 rounded-md bg-slate-900 text-white"
                 title="Settings"
               >
-                <Sliders className="w-3.5 h-3.5" />
+                <Sliders className="w-3 h-3" />
               </button>
 
               <button
-                onClick={() => setShowPdfModal(true)}
-                className="p-1.5 rounded-lg bg-white text-slate-700 border border-slate-200"
-                title="Save PDF"
+                onClick={() => setShowDownloadModal(true)}
+                className="p-1 rounded-md bg-white text-slate-700 border border-slate-200"
+                title="Download"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3 h-3" />
               </button>
 
               <button
                 onClick={handleVenueLogout}
-                className="p-1.5 rounded-lg border border-slate-200 text-slate-500"
+                className="p-1 rounded-md border border-slate-200 text-slate-500"
                 title="Sign out"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3 h-3" />
               </button>
             </div>
           </div>
 
-          {/* Line 2: Compact Financials + Day / Full-Week Switcher */}
           <div className="flex items-center justify-between text-[10px] text-slate-500 font-semibold pt-1 border-t border-slate-100">
             <div className="flex items-center gap-1.5 truncate">
               <span>Net: <strong className="text-slate-900">£{calculations.totalWeeklyNetSales.toFixed(0)}</strong></span>
               <span>•</span>
               <span>
-                Labour: <strong className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
+                Lab: <strong className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
                   {calculations.overallLabourPct.toFixed(1)}%
                 </strong>
               </span>
             </div>
 
-            <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md text-[9px] font-extrabold shrink-0">
+            <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded text-[9px] font-extrabold shrink-0">
               <button
                 type="button"
                 onClick={() => setMobileViewMode('MINIMAL')}
@@ -2414,11 +2625,11 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => setShowPdfModal(true)}
+              onClick={() => setShowDownloadModal(true)}
               className="px-2.5 py-1.5 rounded-lg font-semibold text-xs bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition flex items-center gap-1 shadow-sm active:scale-95"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Save PDF</span>
+              <span>Download</span>
             </button>
 
             <button
@@ -2499,11 +2710,27 @@ export default function App() {
         )}
       </div>
 
+      {/* Show Self-Add Prompt ONLY when zero admins exist on the roster */}
+      {!hasAnyAdmin && (
+        <div className="max-w-[1400px] mx-auto mb-2.5 p-2.5 bg-purple-50 border border-purple-200 rounded-xl flex items-center justify-between gap-2 text-xs">
+          <div className="text-purple-950 font-semibold">
+            <strong>Add yourself to the team</strong> with a 4-digit PIN to clock hours & request leave quickly while keeping full master access.
+          </div>
+          <button
+            type="button"
+            onClick={handleQuickAddSelfAsAdmin}
+            className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-lg text-[11px] shrink-0 transition"
+          >
+            Add Me (Admin PIN)
+          </button>
+        </div>
+      )}
+
       {/* --- IPHONE PORTRAIT MINIMAL VIEW (< 768px ONLY) --- */}
       {mobileViewMode === 'MINIMAL' && (
-        <div className="md:hidden max-w-[1400px] mx-auto space-y-2.5 mb-3">
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-2.5 shadow-xs space-y-2.5">
-            <div className="grid grid-cols-7 gap-1">
+        <div className="md:hidden max-w-[1400px] mx-auto space-y-2 mb-3">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-2 shadow-xs space-y-2">
+            <div className="grid grid-cols-7 gap-0.5">
               {currentViewWeek.daysArray.map((d) => {
                 const selected = d.key === activeMobileDayObj.key;
                 const dayHrs = calculations.dailyMetrics[d.key]?.hours || 0;
@@ -2512,15 +2739,15 @@ export default function App() {
                     key={d.key}
                     type="button"
                     onClick={() => setMobileSelectedDay(d.key)}
-                    className={`py-1.5 rounded-xl border text-center transition ${
+                    className={`py-1 rounded-lg border text-center transition ${
                       selected
-                        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                        ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-slate-50 text-slate-700 border-slate-200/70'
                     }`}
                   >
-                    <div className="text-[9px] font-black uppercase">{d.label}</div>
-                    <div className="text-xs font-extrabold leading-tight">{d.date}</div>
-                    <div className={`text-[9px] font-semibold ${selected ? 'text-purple-200' : 'text-slate-400'}`}>
+                    <div className="text-[8px] font-black uppercase">{d.label}</div>
+                    <div className="text-[11px] font-extrabold leading-tight">{d.date}</div>
+                    <div className={`text-[8px] font-semibold ${selected ? 'text-purple-200' : 'text-slate-400'}`}>
                       {dayHrs}h
                     </div>
                   </button>
@@ -2528,17 +2755,17 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+            <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 rounded-xl px-2.5 py-1.5">
               <div>
-                <div className="text-[10px] font-bold uppercase text-slate-400">
+                <div className="text-[9px] font-bold uppercase text-slate-400">
                   {activeMobileDayObj.label} {activeMobileDayObj.date} {activeMobileDayObj.month} Takings
                 </div>
-                <div className="text-[11px] font-semibold text-slate-600">
+                <div className="text-[10px] font-semibold text-slate-600">
                   Paid Hours: <strong className="text-slate-900">{calculations.dailyMetrics[activeMobileDayObj.key]?.hours || 0}h</strong>
                 </div>
               </div>
               <div className="flex items-center gap-1">
-                <span className="text-xs font-bold text-slate-500">£</span>
+                <span className="text-[11px] font-bold text-slate-500">£</span>
                 <input
                   type="number"
                   step="50"
@@ -2550,7 +2777,7 @@ export default function App() {
                     setGrossSales(updated);
                     persistChanges(staff, updated, draftStatus);
                   }}
-                  className="w-24 text-right border border-slate-200 rounded-lg px-2 py-1 font-extrabold bg-white text-slate-900"
+                  className="w-20 text-right border border-slate-200 rounded-lg px-2 py-0.5 font-extrabold bg-white text-slate-900"
                 />
               </div>
             </div>
@@ -2562,7 +2789,7 @@ export default function App() {
                   setSettingsTab('STAFF');
                   setShowSettings(true);
                 }}
-                className="w-full py-3 rounded-xl border-2 border-dashed border-purple-300 bg-purple-50/40 text-purple-900 font-extrabold text-xs"
+                className="w-full py-2.5 rounded-xl border-2 border-dashed border-purple-300 bg-purple-50/40 text-purple-900 font-extrabold text-xs"
               >
                 + Add Team
               </button>
@@ -2572,7 +2799,6 @@ export default function App() {
                   const stat = calculations.staffStats.find((s) => s.id === member.id);
                   const shift = member.shifts[activeMobileDayObj.key];
                   const isOff = !shift || shift.isOff;
-                  const breakdown = getShiftHoursBreakdown(shift, breakRules, member.isSalaried);
                   const catConfig = getCategoryConfig(shift?.categoryId);
 
                   return (
@@ -2581,51 +2807,58 @@ export default function App() {
                       onClick={() => {
                         if (isPublished) return;
                         setActiveCell({ staffId: member.id, dayKey: activeMobileDayObj.key });
-                        if (shift && !shift.isOff && !shift.isPaidHoliday) {
+                        if (shift && !isNonWorkedMarker(shift)) {
                           setCustomStart(shift.start || '16:00');
                           setCustomEnd(shift.end || '01:00');
-                          setCustomCategory(shift.categoryId || categories[0]?.id || '');
+                          setCustomCategory(shift.categoryId || 'DEFAULT');
                         } else {
-                          setCustomCategory(categories[0]?.id || '');
+                          setCustomCategory('DEFAULT');
                         }
                       }}
-                      className={`py-2.5 flex items-center justify-between gap-2 ${
+                      className={`py-2 flex items-center justify-between gap-2 ${
                         isPublished ? 'cursor-default' : 'cursor-pointer active:bg-slate-50'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-extrabold text-slate-900 text-xs truncate">{member.name}</span>
+                        <div className="flex items-center gap-1">
+                          <span className="font-extrabold text-slate-900 text-[11px] truncate">{member.name}</span>
                           {stat?.isOverStandard && (
-                            <span className="text-[9px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
+                            <span className="text-[8px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
                               +{stat.hoursDiff}h
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-semibold">
-                          Week Total: <strong className="text-slate-700">{stat?.totalHours || 0}h</strong>
+                        <div className="text-[9px] text-slate-400 font-semibold">
+                          Week: <strong className="text-slate-700">{stat?.totalHours || 0}h</strong>
                         </div>
                       </div>
 
                       {shift?.isPaidHoliday ? (
-                        <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px]">
-                          Paid Holiday
+                        <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[10px]">
+                          Paid Hol
+                        </span>
+                      ) : shift?.isUnpaidLeave ? (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px]">
+                          Unpaid Leave
+                        </span>
+                      ) : shift?.isSsp ? (
+                        <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 font-bold text-[10px]">
+                          SSP 🤒
                         </span>
                       ) : isOff ? (
-                        <span className="px-2.5 py-1 rounded-lg border border-dashed border-slate-200 text-slate-400 text-[11px] font-semibold">
+                        <span className="px-2 py-0.5 rounded-md border border-dashed border-slate-200 text-slate-400 text-[10px] font-semibold">
                           OFF
                         </span>
                       ) : (
                         <div
                           style={{
-                            backgroundColor: catConfig.bg || '#F5F3FF',
-                            borderLeftColor: catConfig.color || '#8B5CF6',
-                            color: catConfig.text || '#4C1D95'
+                            backgroundColor: catConfig.bg,
+                            borderLeftColor: catConfig.color,
+                            color: catConfig.text
                           }}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200/60 border-l-[3px] font-bold text-[11px] flex items-center gap-2 shrink-0"
+                          className="px-2 py-0.5 rounded-md border border-slate-200/60 border-l-[3px] font-bold text-[10px] shrink-0"
                         >
-                          <span>{getShiftCardDisplayText(shift)}</span>
-                          <span className="text-[10px] opacity-75">{breakdown.paidHours}h</span>
+                          {getShiftCardDisplayText(shift)}
                         </div>
                       )}
                     </div>
@@ -2648,21 +2881,21 @@ export default function App() {
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-slate-200/80 bg-slate-50">
-                  <th className="p-2 sm:p-2.5 w-32 sm:w-36 min-w-[110px] sm:min-w-[120px] text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80 rounded-tl-xl">
+                  <th className="p-2 sm:p-2.5 w-28 sm:w-36 min-w-[96px] sm:min-w-[120px] text-[10px] sm:text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky left-0 bg-slate-50 z-20 border-r border-slate-200/80 rounded-tl-xl">
                     Staff
                   </th>
                   {currentViewWeek.daysArray.map(day => {
                     const isDayLocked = lockedDates.some(l => l.date === day.isoDate);
                     const isSunday = day.key === 'sun';
                     return (
-                      <th key={day.key} className={`p-2 sm:p-2.5 min-w-[115px] sm:min-w-[125px] border-l border-slate-200/60 ${isSunday ? 'rounded-tr-xl' : ''}`}>
+                      <th key={day.key} className={`p-1.5 sm:p-2.5 min-w-[90px] sm:min-w-[125px] border-l border-slate-200/60 ${isSunday ? 'rounded-tr-xl' : ''}`}>
                         <div className="flex flex-col">
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex items-center gap-1">
-                              <span className="text-[10px] font-bold text-slate-400 tracking-wider">{day.label}</span>
+                              <span className="text-[9px] sm:text-[10px] font-bold text-slate-400 tracking-wider">{day.label}</span>
                               {isDayLocked && (
-                                <span className="text-[9px] font-black text-rose-600 bg-rose-50 px-1 rounded flex items-center gap-0.5">
-                                  <Lock className="w-2.5 h-2.5" /> Locked
+                                <span className="text-[8px] font-black text-rose-600 bg-rose-50 px-1 rounded flex items-center gap-0.5">
+                                  <Lock className="w-2 h-2" />
                                 </span>
                               )}
                             </div>
@@ -2682,8 +2915,8 @@ export default function App() {
                               </button>
                             )}
                           </div>
-                          <span className="text-base font-extrabold text-slate-900 leading-tight">
-                            {day.date} <span className="text-[10px] font-normal text-slate-400">{day.month}</span>
+                          <span className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight">
+                            {day.date} <span className="text-[9px] sm:text-[10px] font-normal text-slate-400">{day.month}</span>
                           </span>
                         </div>
                       </th>
@@ -2713,13 +2946,12 @@ export default function App() {
                     const stat = calculations.staffStats.find(s => s.id === member.id);
                     return (
                       <tr key={member.id} className="hover:bg-slate-50/40 transition">
-                        {/* Sticky Staff Column: z-20 + solid bg-white so scrolling shift cards slide cleanly underneath */}
-                        <td className={`${compactView ? 'px-2 py-1' : 'p-2 sm:p-2.5'} sticky left-0 bg-white z-20 border-r border-slate-200/80 shadow-[2px_0_6px_rgba(15,23,42,0.03)]`}>
+                        <td className={`${compactView ? 'px-2 py-1' : 'p-1.5 sm:p-2.5'} sticky left-0 bg-white z-10 border-r border-slate-200/80 shadow-[2px_0_6px_rgba(15,23,42,0.03)]`}>
                           <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-slate-900 text-xs sm:text-sm tracking-tight truncate">{member.name}</span>
+                            <span className="font-bold text-slate-900 text-[11px] sm:text-sm tracking-tight truncate">{member.name}</span>
                             {stat?.isOverStandard && (
                               <span 
-                                className="text-[9px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded shrink-0"
+                                className="text-[8px] sm:text-[9px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded shrink-0"
                                 title={`Scheduled ${stat.totalHours}h (Target: ${stat.targetHours}h)`}
                               >
                                 +{stat.hoursDiff}h
@@ -2727,20 +2959,21 @@ export default function App() {
                             )}
                           </div>
                           {compactView ? (
-                            <div className="text-[10px] font-bold text-slate-600 leading-tight">
+                            <div className="text-[9px] sm:text-[10px] font-bold text-slate-600 leading-tight">
                               {stat?.totalHours}h
                             </div>
                           ) : (
-                            <div className="text-[10px] font-medium text-slate-400 mt-0.5 flex flex-wrap items-center gap-1">
-                              <span>{stat?.shiftsCount} sh • <strong className="text-slate-700">{stat?.totalHours}h</strong></span>
+                            <div className="text-[9px] sm:text-[10px] font-medium text-slate-400 mt-0.5 flex flex-wrap items-center gap-1">
+                              <span className="hidden sm:inline">{stat?.shiftsCount} sh • </span>
+                              <strong className="text-slate-700">{stat?.totalHours}h</strong>
                               {member.isSalaried && (
-                                <span className="text-[9px] font-black text-purple-700 bg-purple-50 px-1 rounded">
-                                  Salary
+                                <span className="hidden sm:inline text-[8px] font-black text-purple-700 bg-purple-50 px-1 rounded">
+                                  Sal
                                 </span>
                               )}
                               {member.isCoverOnly && (
-                                <span className="text-[9px] font-black text-sky-700 bg-sky-50 px-1 rounded">
-                                  Cover
+                                <span className="hidden sm:inline text-[8px] font-black text-sky-700 bg-sky-50 px-1 rounded">
+                                  Cov
                                 </span>
                               )}
                             </div>
@@ -2752,6 +2985,8 @@ export default function App() {
                           const shift = member.shifts[day.key];
                           const isOff = !shift || shift.isOff;
                           const isPaidHoliday = Boolean(shift?.isPaidHoliday);
+                          const isUnpaidLeave = Boolean(shift?.isUnpaidLeave);
+                          const isSsp = Boolean(shift?.isSsp);
                           const breakdown = getShiftHoursBreakdown(shift, breakRules, member.isSalaried);
                           const catConfig = getCategoryConfig(shift?.categoryId);
                           const avail = member.availability ? member.availability[day.key] || 'FULL' : 'FULL';
@@ -2762,12 +2997,12 @@ export default function App() {
                               onClick={() => {
                                 if (isPublished) return;
                                 setActiveCell({ staffId: member.id, dayKey: day.key });
-                                if (shift && !shift.isOff && !shift.isPaidHoliday) {
+                                if (shift && !isNonWorkedMarker(shift)) {
                                   setCustomStart(shift.start || '16:00');
                                   setCustomEnd(shift.end || '01:00');
-                                  setCustomCategory(shift.categoryId || categories[0]?.id || '');
+                                  setCustomCategory(shift.categoryId || 'DEFAULT');
                                 } else {
-                                  setCustomCategory(categories[0]?.id || '');
+                                  setCustomCategory('DEFAULT');
                                 }
                               }}
                               className={`${compactView ? 'p-0.5' : 'p-1 sm:p-1.5'} border-l border-slate-200/60 align-top relative group ${
@@ -2777,36 +3012,35 @@ export default function App() {
                               {showAvailabilityOverlay && (
                                 <>
                                   {avail === 'AM' && (
-                                    <div className="absolute inset-y-0 right-0 w-1/2 bg-rose-500/15 border-l border-dashed border-rose-300 pointer-events-none rounded-r-lg z-0" title="Available AM only" />
+                                    <div className="absolute inset-y-0 right-0 w-1/2 bg-rose-500/15 border-l border-dashed border-rose-300 pointer-events-none rounded-r-lg z-0" />
                                   )}
                                   {avail === 'PM' && (
-                                    <div className="absolute inset-y-0 left-0 w-1/2 bg-rose-500/15 border-r border-dashed border-rose-300 pointer-events-none rounded-l-lg z-0" title="Available PM only" />
+                                    <div className="absolute inset-y-0 left-0 w-1/2 bg-rose-500/15 border-r border-dashed border-rose-300 pointer-events-none rounded-l-lg z-0" />
                                   )}
                                   {avail === 'NONE' && (
-                                    <div className="absolute inset-0 bg-rose-500/20 border border-rose-300 pointer-events-none rounded-lg z-0" title="Unavailable all day" />
+                                    <div className="absolute inset-0 bg-rose-500/20 border border-rose-300 pointer-events-none rounded-lg z-0" />
                                   )}
                                 </>
                               )}
 
-                              {/* z-0 so shift cards never float over sticky z-20 Staff column */}
                               <div className="relative z-0">
                                 {holiday ? (
                                   compactView ? (
-                                    <div className={`h-7 rounded-md px-1.5 border border-l-[3px] flex items-center justify-between text-[10px] font-bold ${
+                                    <div className={`h-7 rounded-md px-1 border border-l-[3px] flex items-center justify-between text-[9px] font-bold ${
                                       holiday.status === 'approved'
                                         ? 'bg-[#ECFDF5] border-emerald-200 border-l-[#10B981] text-emerald-900'
                                         : 'bg-[#FFFBEB] border-amber-200 border-l-[#F59E0B] text-amber-900'
                                     }`}>
-                                      <span>Holiday</span>
-                                      <Plane className="w-3 h-3" />
+                                      <span>Hol</span>
+                                      <Plane className="w-2.5 h-2.5" />
                                     </div>
                                   ) : holiday.status === 'approved' ? (
-                                    <div className="h-12 rounded-lg p-1.5 bg-[#ECFDF5] border border-emerald-200/60 border-l-[3.5px] border-l-[#10B981] flex flex-col justify-between shadow-xs">
-                                      <div className="flex items-center justify-between text-emerald-950 font-bold text-[11px]">
+                                    <div className="h-8 md:h-12 rounded-lg p-1.5 bg-[#ECFDF5] border border-emerald-200/60 border-l-[3.5px] border-l-[#10B981] flex flex-col justify-center md:justify-between shadow-xs">
+                                      <div className="flex items-center justify-between text-emerald-950 font-bold text-[10px] md:text-[11px]">
                                         <span>Holiday</span>
-                                        <Plane className="w-3.5 h-3.5 text-emerald-600" />
+                                        <Plane className="w-3 h-3 md:w-3.5 md:h-3.5 text-emerald-600" />
                                       </div>
-                                      <div className="flex items-center justify-between text-[9px] font-extrabold uppercase tracking-wider text-emerald-700">
+                                      <div className="hidden md:flex items-center justify-between text-[9px] font-extrabold uppercase tracking-wider text-emerald-700">
                                         <span>Approved</span>
                                         {holiday.totalClashes > 1 && (
                                           <span className="bg-emerald-200/70 text-emerald-900 px-1 rounded">
@@ -2816,19 +3050,19 @@ export default function App() {
                                       </div>
                                     </div>
                                   ) : (
-                                    <div className={`h-12 rounded-lg p-1.5 border border-l-[3.5px] flex flex-col justify-between shadow-xs ${
+                                    <div className={`h-8 md:h-12 rounded-lg p-1.5 border border-l-[3.5px] flex flex-col justify-center md:justify-between shadow-xs ${
                                       holiday.isFirst 
                                         ? 'bg-[#FFFBEB] border-amber-200/60 border-l-[#F59E0B]' 
                                         : 'bg-[#FEF2F2] border-rose-200/60 border-l-[#EF4444]'
                                     }`}>
-                                      <div className="flex items-center justify-between font-bold text-[11px]">
+                                      <div className="flex items-center justify-between font-bold text-[10px] md:text-[11px]">
                                         <span className={holiday.isFirst ? 'text-amber-950' : 'text-rose-950'}>
                                           Holiday
                                         </span>
-                                        <Plane className={`w-3.5 h-3.5 ${holiday.isFirst ? 'text-amber-600' : 'text-rose-500'}`} />
+                                        <Plane className={`w-3 h-3 md:w-3.5 md:h-3.5 ${holiday.isFirst ? 'text-amber-600' : 'text-rose-500'}`} />
                                       </div>
 
-                                      <div className="flex items-center justify-between text-[9px] font-extrabold">
+                                      <div className="hidden md:flex items-center justify-between text-[9px] font-extrabold">
                                         <span className={holiday.isFirst ? 'text-amber-800' : 'text-rose-700'}>
                                           {holiday.isFirst ? '1st in Queue' : '2nd in Queue'}
                                         </span>
@@ -2841,24 +3075,36 @@ export default function App() {
                                     </div>
                                   )
                                 ) : isPaidHoliday ? (
-                                  compactView ? (
-                                    <div className="h-7 rounded-md px-1.5 bg-sky-50 border border-sky-200 border-l-[3px] border-l-sky-500 flex items-center justify-between text-sky-900 font-bold text-[10px]">
+                                  <div className={`${compactView ? 'h-7' : 'h-8 md:h-12'} rounded-lg px-1.5 py-1 md:p-1.5 bg-sky-50 border border-sky-200/80 border-l-[3px] md:border-l-[3.5px] border-l-sky-500 flex flex-col justify-center md:justify-between shadow-xs`}>
+                                    <div className="flex items-center justify-between text-sky-950 font-bold text-[10px] md:text-[11px]">
                                       <span>Paid Hol</span>
-                                      <Umbrella className="w-3 h-3 text-sky-600" />
+                                      <Umbrella className="w-3 h-3 md:w-3.5 md:h-3.5 text-sky-600" />
                                     </div>
-                                  ) : (
-                                    <div className="h-12 rounded-lg p-1.5 bg-sky-50 border border-sky-200/80 border-l-[3.5px] border-l-sky-500 flex flex-col justify-between shadow-xs" title="Excluded from weekly wage total — covered by holiday accrual">
-                                      <div className="flex items-center justify-between text-sky-950 font-bold text-[11px]">
-                                        <span>Paid Holiday</span>
-                                        <Umbrella className="w-3.5 h-3.5 text-sky-600" />
-                                      </div>
-                                      <span className="text-[8.5px] font-extrabold text-sky-700 uppercase tracking-tight">
-                                        Covered by accrual
-                                      </span>
+                                    <span className="hidden md:block text-[8.5px] font-extrabold text-sky-700 uppercase tracking-tight">
+                                      Covered by accrual
+                                    </span>
+                                  </div>
+                                ) : isUnpaidLeave ? (
+                                  <div className={`${compactView ? 'h-7' : 'h-8 md:h-12'} rounded-lg px-1.5 py-1 md:p-1.5 bg-slate-100 border border-slate-200 border-l-[3px] md:border-l-[3.5px] border-l-slate-500 flex flex-col justify-center md:justify-between shadow-xs`}>
+                                    <div className="flex items-center justify-between text-slate-800 font-bold text-[10px] md:text-[11px]">
+                                      <span>Unpaid Leave</span>
+                                      <Ban className="w-3 h-3 md:w-3.5 md:h-3.5 text-slate-500" />
                                     </div>
-                                  )
+                                    <span className="hidden md:block text-[8.5px] font-bold text-slate-500 uppercase tracking-tight">
+                                      Unpaid
+                                    </span>
+                                  </div>
+                                ) : isSsp ? (
+                                  <div className={`${compactView ? 'h-7' : 'h-8 md:h-12'} rounded-lg px-1.5 py-1 md:p-1.5 bg-rose-50/90 border border-rose-200 border-l-[3px] md:border-l-[3.5px] border-l-rose-500 flex flex-col justify-center md:justify-between shadow-xs`}>
+                                    <div className="flex items-center justify-between text-rose-900 font-bold text-[10px] md:text-[11px]">
+                                      <span>SSP 🤒</span>
+                                    </div>
+                                    <span className="hidden md:block text-[8.5px] font-bold text-rose-700 uppercase tracking-tight">
+                                      Sick Pay
+                                    </span>
+                                  </div>
                                 ) : isOff ? (
-                                  <div className={`${compactView ? 'h-7 rounded-md' : 'h-12 rounded-lg'} border border-dashed border-slate-200 flex items-center justify-center text-slate-300 ${
+                                  <div className={`${compactView ? 'h-7 rounded-md' : 'h-8 md:h-12 rounded-lg'} border border-dashed border-slate-200 flex items-center justify-center text-slate-300 ${
                                     !isPublished ? 'group-hover:border-purple-300 group-hover:text-purple-500 group-hover:bg-purple-50/20' : ''
                                   } transition`}>
                                     {!isPublished && <Plus className="w-3 h-3" />}
@@ -2866,26 +3112,26 @@ export default function App() {
                                 ) : compactView ? (
                                   <div
                                     style={{
-                                      backgroundColor: catConfig.bg || '#F5F3FF',
-                                      borderLeftColor: catConfig.color || '#8B5CF6',
-                                      color: catConfig.text || '#4C1D95'
+                                      backgroundColor: catConfig.bg,
+                                      borderLeftColor: catConfig.color,
+                                      color: catConfig.text
                                     }}
-                                    className="h-7 rounded-md px-1.5 border border-slate-200/50 border-l-[3px] flex items-center font-bold text-[11px] truncate"
+                                    className="h-7 rounded-md px-1 border border-slate-200/50 border-l-[3px] flex items-center font-bold text-[9px] sm:text-[11px] truncate"
                                   >
                                     {getShiftCardDisplayText(shift)}
                                   </div>
                                 ) : (
                                   <div 
                                     style={{ 
-                                      backgroundColor: catConfig.bg || '#F5F3FF',
-                                      borderLeftColor: catConfig.color || '#8B5CF6'
+                                      backgroundColor: catConfig.bg,
+                                      borderLeftColor: catConfig.color
                                     }}
-                                    className="h-12 rounded-lg p-1.5 border border-slate-200/50 border-l-[3.5px] flex flex-col justify-between shadow-xs hover:shadow-sm transition"
+                                    className="h-8 md:h-12 rounded-lg px-1.5 py-1 md:p-1.5 border border-slate-200/50 border-l-[3px] md:border-l-[3.5px] flex flex-col justify-center md:justify-between shadow-xs hover:shadow-sm transition"
                                   >
-                                    <div style={{ color: catConfig.text || '#4C1D95' }} className="font-bold text-[11px] leading-tight truncate">
+                                    <div style={{ color: catConfig.text }} className="font-bold text-[9.5px] md:text-[11px] leading-tight truncate">
                                       {getShiftCardDisplayText(shift)}
                                     </div>
-                                    <div className="flex items-center justify-between text-[9px] font-medium text-slate-600">
+                                    <div className="hidden md:flex items-center justify-between text-[9px] font-medium text-slate-600">
                                       <span>
                                         {breakdown.paidHours}h
                                         {!member.isSalaried && !breakRules.paid && breakdown.breakMinutes > 0 && (
@@ -2916,25 +3162,22 @@ export default function App() {
 
               <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-200 bg-slate-50 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.06)] font-medium">
                 <tr className="border-b border-slate-200/60">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
-                    Daily Paid Hours
+                  <td className="p-1.5 sm:p-2.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-20 border-r border-slate-200/80">
+                    Daily Hrs
                   </td>
                   {currentViewWeek.daysArray.map(day => {
                     const metric = calculations.dailyMetrics[day.key];
                     return (
-                      <td key={day.key} className="p-2 sm:p-2.5 border-l border-slate-200/60 text-center">
+                      <td key={day.key} className="p-1.5 sm:p-2.5 border-l border-slate-200/60 text-center">
                         <div className="flex items-center justify-center gap-1">
-                          <span className="font-bold text-slate-900 text-xs">{metric.hours}h</span>
+                          <span className="font-bold text-slate-900 text-[11px] sm:text-xs">{metric.hours}h</span>
                           {metric.isHoursOver && (
-                            <span 
-                              className="text-[9px] font-bold text-amber-700 bg-amber-100 px-1 rounded flex items-center gap-0.5"
-                              title={`Target: ${metric.targetHours}h (+${metric.hoursOverDiff.toFixed(1)}h)`}
-                            >
+                            <span className="text-[8px] sm:text-[9px] font-bold text-amber-700 bg-amber-100 px-1 rounded">
                               +{metric.hoursOverDiff.toFixed(0)}h
                             </span>
                           )}
                         </div>
-                        <div className="text-[9px] text-slate-400 font-normal">
+                        <div className="hidden sm:block text-[9px] text-slate-400 font-normal">
                           target: {metric.targetHours}h
                         </div>
                       </td>
@@ -2943,11 +3186,8 @@ export default function App() {
                 </tr>
 
                 <tr className="border-b border-slate-200/60">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">Gross Takings (£)</span>
-                      <span className="text-[8px] bg-slate-200 text-slate-700 px-1 rounded">Inc VAT</span>
-                    </div>
+                  <td className="p-1.5 sm:p-2.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-20 border-r border-slate-200/80">
+                    <span className="font-extrabold text-slate-900">Gross (£)</span>
                   </td>
                   {currentViewWeek.daysArray.map(day => (
                     <td key={day.key} className="p-1 border-l border-slate-200/60">
@@ -2962,7 +3202,7 @@ export default function App() {
                           setGrossSales(updated);
                           persistChanges(staff, updated, draftStatus);
                         }}
-                        className={`w-full text-center border rounded px-1 py-0.5 text-xs font-bold ${
+                        className={`w-full text-center border rounded px-1 py-0.5 text-[11px] sm:text-xs font-bold ${
                           isPublished ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'
                         }`}
                       />
@@ -2971,16 +3211,13 @@ export default function App() {
                 </tr>
 
                 <tr className="border-b border-slate-200/60 bg-purple-50/30">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
-                    <div className="flex items-center justify-between">
-                      <span>Net Sales (£)</span>
-                      <span className="text-[9px] text-slate-400 font-normal">/ 1.20</span>
-                    </div>
+                  <td className="p-1.5 sm:p-2.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-20 border-r border-slate-200/80">
+                    <span>Net (£)</span>
                   </td>
                   {currentViewWeek.daysArray.map(day => {
                     const metric = calculations.dailyMetrics[day.key];
                     return (
-                      <td key={day.key} className="p-2 sm:p-2.5 border-l border-slate-200/60 text-center font-bold text-slate-700 text-xs">
+                      <td key={day.key} className="p-1.5 sm:p-2.5 border-l border-slate-200/60 text-center font-bold text-slate-700 text-[11px] sm:text-xs">
                         £{metric.netSales.toFixed(0)}
                       </td>
                     );
@@ -2988,15 +3225,15 @@ export default function App() {
                 </tr>
 
                 <tr>
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80 rounded-bl-xl">
-                    Daily Labour % (Loaded)
+                  <td className="p-1.5 sm:p-2.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-20 border-r border-slate-200/80 rounded-bl-xl">
+                    Labour %
                   </td>
                   {currentViewWeek.daysArray.map((day, idx) => {
                     const pct = calculations.dailyMetrics[day.key].labourPct;
                     const isGood = pct <= 30;
                     return (
-                      <td key={day.key} className={`p-2 sm:p-2.5 border-l border-slate-200/60 text-center ${idx === 6 ? 'rounded-br-xl' : ''}`}>
-                        <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                      <td key={day.key} className={`p-1.5 sm:p-2.5 border-l border-slate-200/60 text-center ${idx === 6 ? 'rounded-br-xl' : ''}`}>
+                        <span className={`inline-block px-1 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold ${
                           pct === 0 ? 'text-slate-400' : isGood ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
                         }`}>
                           {pct > 0 ? `${pct.toFixed(1)}%` : '—'}
@@ -3011,14 +3248,14 @@ export default function App() {
         </div>
 
         {/* Commercial Bottom Deck */}
-        <div className="max-w-[1400px] mx-auto bg-white rounded-xl shadow-sm border border-slate-200/80 p-4">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-              <div className="flex items-center justify-between text-slate-500 text-[11px] font-bold uppercase tracking-wider mb-1">
+        <div className="max-w-[1400px] mx-auto bg-white rounded-xl shadow-sm border border-slate-200/80 p-3 sm:p-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3 mb-4">
+            <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="flex items-center justify-between text-slate-500 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
                 <span>Gross Takings</span>
                 <Receipt className="w-3.5 h-3.5 text-slate-400" />
               </div>
-              <div className="text-xl font-black text-slate-900 tracking-tight">
+              <div className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                 £{calculations.totalWeeklyGrossSales.toFixed(2)}
               </div>
               <div className="text-[10px] text-slate-400 font-medium mt-0.5">
@@ -3026,12 +3263,12 @@ export default function App() {
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-              <div className="flex items-center justify-between text-slate-500 text-[11px] font-bold uppercase tracking-wider mb-1">
+            <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="flex items-center justify-between text-slate-500 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
                 <span>Net Sales</span>
                 <DollarSign className="w-3.5 h-3.5 text-slate-400" />
               </div>
-              <div className="text-xl font-black text-purple-900 tracking-tight">
+              <div className="text-lg sm:text-xl font-black text-purple-900 tracking-tight">
                 £{calculations.totalWeeklyNetSales.toFixed(2)}
               </div>
               <div className="text-[10px] text-slate-400 font-medium mt-0.5">
@@ -3039,38 +3276,38 @@ export default function App() {
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-              <div className="flex items-center justify-between text-slate-500 text-[11px] font-bold uppercase tracking-wider mb-1">
-                <span>Base Pay vs. Loaded</span>
+            <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="flex items-center justify-between text-slate-500 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
+                <span>Base vs. Loaded</span>
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
               </div>
-              <div className="text-xl font-black text-slate-900 tracking-tight">
+              <div className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                 £{calculations.totalEmployerCost.toFixed(2)}
               </div>
               <div className="text-[10px] text-slate-500 font-medium mt-0.5">
-                Base: <strong>£{calculations.totalGrossWage.toFixed(2)}</strong> ({calculations.rawWagePct.toFixed(1)}%) • {calculations.totalWeeklyHours}h ({breakRules.paid ? 'Paid Brks' : 'Unpaid Brks'})
+                Base: <strong>£{calculations.totalGrossWage.toFixed(2)}</strong> ({calculations.rawWagePct.toFixed(1)}%) • {calculations.totalWeeklyHours}h
               </div>
             </div>
 
-            <div className={`p-3 rounded-xl border ${
+            <div className={`p-2.5 sm:p-3 rounded-xl border ${
               calculations.overallLabourPct <= 30 
                 ? 'bg-emerald-50/70 border-emerald-200' 
                 : 'bg-rose-50/70 border-rose-200'
             }`}>
-              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider mb-1">
+              <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
                 <span className={calculations.overallLabourPct <= 30 ? 'text-emerald-900' : 'text-rose-900'}>
                   Loaded Labour %
                 </span>
                 <TrendingUp className={`w-3.5 h-3.5 ${calculations.overallLabourPct <= 30 ? 'text-emerald-600' : 'text-rose-600'}`} />
               </div>
-              <div className={`text-xl font-black tracking-tight ${
+              <div className={`text-lg sm:text-xl font-black tracking-tight ${
                 calculations.overallLabourPct <= 30 ? 'text-emerald-950' : 'text-rose-950'
               }`}>
                 {calculations.overallLabourPct.toFixed(1)}%
               </div>
               <div className="text-[10px] font-semibold mt-0.5 flex items-center justify-between">
                 <span className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
-                  {calculations.overallLabourPct <= 30 ? '✓ Under 30% Ceiling' : '⚠️ Over 30% Ceiling'}
+                  {calculations.overallLabourPct <= 30 ? '✓ Under 30%' : '⚠️ Over 30%'}
                 </span>
                 <span className="text-slate-600">
                   Margin: <strong>{calculations.achievedNetMarginPct.toFixed(1)}%</strong>
@@ -3103,59 +3340,56 @@ export default function App() {
           )}
 
           <div className="pt-2 border-t border-slate-100">
-            <div className="flex items-center justify-between pb-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-1 pb-2 mb-2">
               <span className="font-extrabold text-slate-900 text-xs sm:text-sm flex items-center gap-1.5">
                 <DollarSign className="w-4 h-4 text-purple-600" />
-                Itemized Payroll Breakdown (Base Pay, NI, Pension & Holiday Accrual)
+                Itemized Payroll Breakdown
               </span>
-              <span className="text-[11px] text-slate-500 font-medium">
-                Salaried & Cover Staff: <strong className="text-slate-900">0% Holiday Accrual</strong> • Cover NI above £96/wk
+              <span className="hidden md:inline text-[11px] text-slate-500 font-medium">
+                Salaried & Cover Staff: <strong>0% Holiday Accrual</strong> • Cover NI above £96/wk
               </span>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-[11px] md:text-xs">
                 <thead>
-                  <tr className="text-slate-400 font-bold text-[10px] uppercase border-b border-slate-100">
+                  <tr className="text-slate-400 font-bold text-[9.5px] md:text-[10px] uppercase border-b border-slate-100">
                     <th className="pb-1.5">Staff</th>
-                    <th className="pb-1.5">Paid Hours</th>
-                    <th className="pb-1.5">Rate</th>
-                    <th className="pb-1.5">Base Pay</th>
-                    <th className="pb-1.5">ER NI</th>
-                    <th className="pb-1.5">Pension</th>
-                    <th className="pb-1.5">Holiday Accrual</th>
-                    <th className="pb-1.5">Rule / Basis</th>
-                    <th className="pb-1.5 text-right font-black text-slate-900">Total Employer Cost</th>
+                    <th className="pb-1.5">Hrs</th>
+                    <th className="hidden md:table-cell pb-1.5">Rate</th>
+                    <th className="pb-1.5">Base</th>
+                    <th className="md:hidden pb-1.5">On-Costs</th>
+                    <th className="hidden md:table-cell pb-1.5">NI</th>
+                    <th className="hidden md:table-cell pb-1.5">Pension</th>
+                    <th className="hidden md:table-cell pb-1.5">Holiday</th>
+                    <th className="hidden md:table-cell pb-1.5">Basis</th>
+                    <th className="pb-1.5 text-right font-black text-slate-900">Total</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {calculations.staffStats.map(s => (
                     <tr key={s.id} className="text-slate-700 hover:bg-slate-50/50">
-                      <td className="py-2 font-bold text-slate-900 flex items-center gap-1.5">
-                        <span>{s.name}</span>
+                      <td className="py-1.5 md:py-2 font-bold text-slate-900 flex items-center gap-1">
+                        <span className="truncate max-w-[90px] md:max-w-none">{s.name}</span>
                         {s.isSalaried && (
-                          <span className="text-[9px] font-black px-1.5 rounded bg-purple-50 text-purple-800">
+                          <span className="hidden md:inline text-[9px] font-black px-1.5 rounded bg-purple-50 text-purple-800">
                             Salary
                           </span>
                         )}
                         {s.isCoverOnly && (
-                          <span className="text-[9px] font-black px-1.5 rounded bg-sky-50 text-sky-800">
+                          <span className="hidden md:inline text-[9px] font-black px-1.5 rounded bg-sky-50 text-sky-800">
                             Cover
                           </span>
                         )}
-                        {s.paidHolidayCount > 0 && (
-                          <span className="text-[9px] font-bold px-1.5 rounded bg-sky-50 text-sky-700 border border-sky-200/70">
-                            {s.paidHolidayCount}d Paid Hol
-                          </span>
-                        )}
                       </td>
-                      <td className="py-2">{s.totalHours}h</td>
-                      <td className="py-2 text-slate-500">£{s.effectiveRate.toFixed(2)}/h</td>
-                      <td className="py-2 font-semibold">£{s.gross.toFixed(2)}</td>
-                      <td className="py-2 text-slate-600">£{s.ni.toFixed(2)}</td>
-                      <td className="py-2 text-slate-600">£{s.pension.toFixed(2)}</td>
-                      <td className="py-2 text-slate-600">£{s.holiday.toFixed(2)}</td>
-                      <td className="py-2">
+                      <td className="py-1.5 md:py-2">{s.totalHours}h</td>
+                      <td className="hidden md:table-cell py-2 text-slate-500">£{s.effectiveRate.toFixed(2)}/h</td>
+                      <td className="py-1.5 md:py-2 font-semibold">£{s.gross.toFixed(2)}</td>
+                      <td className="md:hidden py-1.5 text-slate-600">£{s.onCostAmount.toFixed(2)}</td>
+                      <td className="hidden md:table-cell py-2 text-slate-600">£{s.ni.toFixed(2)}</td>
+                      <td className="hidden md:table-cell py-2 text-slate-600">£{s.pension.toFixed(2)}</td>
+                      <td className="hidden md:table-cell py-2 text-slate-600">£{s.holiday.toFixed(2)}</td>
+                      <td className="hidden md:table-cell py-2">
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                           s.isCustomOnCost 
                             ? 'bg-purple-50 text-purple-800 border border-purple-200/70' 
@@ -3164,21 +3398,24 @@ export default function App() {
                           {s.basisLabel}
                         </span>
                       </td>
-                      <td className="py-2 text-right font-bold text-slate-900">£{s.totalCost.toFixed(2)}</td>
+                      <td className="py-1.5 md:py-2 text-right font-bold text-slate-900">£{s.totalCost.toFixed(2)}</td>
                     </tr>
                   ))}
                   <tr className="border-t-2 border-slate-900 font-extrabold text-slate-900 bg-slate-50/50">
-                    <td className="py-2.5">CATEGORY TOTALS</td>
-                    <td className="py-2.5">{calculations.totalWeeklyHours}h</td>
-                    <td className="py-2.5">-</td>
-                    <td className="py-2.5">£{calculations.totalGrossWage.toFixed(2)}</td>
-                    <td className="py-2.5">£{calculations.totalNi.toFixed(2)}</td>
-                    <td className="py-2.5">£{calculations.totalPension.toFixed(2)}</td>
-                    <td className="py-2.5">£{calculations.totalHolidayAccrual.toFixed(2)}</td>
-                    <td className="py-2.5 text-[10px] text-slate-500">
+                    <td className="py-2">TOTALS</td>
+                    <td className="py-2">{calculations.totalWeeklyHours}h</td>
+                    <td className="hidden md:table-cell py-2">-</td>
+                    <td className="py-2">£{calculations.totalGrossWage.toFixed(2)}</td>
+                    <td className="md:hidden py-2">
+                      £{(calculations.totalNi + calculations.totalPension + calculations.totalHolidayAccrual).toFixed(2)}
+                    </td>
+                    <td className="hidden md:table-cell py-2">£{calculations.totalNi.toFixed(2)}</td>
+                    <td className="hidden md:table-cell py-2">£{calculations.totalPension.toFixed(2)}</td>
+                    <td className="hidden md:table-cell py-2">£{calculations.totalHolidayAccrual.toFixed(2)}</td>
+                    <td className="hidden md:table-cell py-2 text-[10px] text-slate-500">
                       {calculations.totalGrossWage > 0 ? `${(((calculations.totalEmployerCost - calculations.totalGrossWage) / calculations.totalGrossWage) * 100).toFixed(1)}% Avg` : '-'}
                     </td>
-                    <td className="py-2.5 text-right text-purple-900 text-sm">£{calculations.totalEmployerCost.toFixed(2)}</td>
+                    <td className="py-2 text-right text-purple-900 text-xs md:text-sm">£{calculations.totalEmployerCost.toFixed(2)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -3187,61 +3424,88 @@ export default function App() {
         </div>
       </div>
 
-      {/* --- MODAL: 3-OPTION PDF EXPORT --- */}
-      {showPdfModal && (
+      {/* --- UNIFIED DOWNLOAD MODAL (PDF / EXCEL SLIDER TOGGLE) --- */}
+      {showDownloadModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-6 animate-in fade-in zoom-in-95">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div className="font-extrabold text-slate-900 text-base flex items-center gap-2">
-                <FileText className="w-5 h-5 text-purple-600" />
-                <span>Export PDF Report</span>
+                <Download className="w-5 h-5 text-purple-600" />
+                <span>Download Report</span>
               </div>
-              <button onClick={() => setShowPdfModal(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
+              <button onClick={() => setShowDownloadModal(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-500 mb-4">
-              Choose the layout format for your exported PDF document:
-            </p>
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-4 text-xs font-extrabold">
+              <button
+                type="button"
+                onClick={() => setDownloadFormat('PDF')}
+                className={`py-2 rounded-lg transition flex items-center justify-center gap-1.5 ${
+                  downloadFormat === 'PDF'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>PDF Document</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDownloadFormat('EXCEL')}
+                className={`py-2 rounded-lg transition flex items-center justify-center gap-1.5 ${
+                  downloadFormat === 'EXCEL'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Excel (.CSV)</span>
+              </button>
+            </div>
 
             <div className="space-y-2.5">
               <button
-                onClick={() => handleExportPdf('STAFF')}
-                disabled={isExportingPdf}
+                onClick={() => triggerReportDownload('STAFF')}
+                disabled={isExporting}
                 className="w-full p-3.5 bg-slate-50 hover:bg-purple-50 border border-slate-200 hover:border-purple-300 rounded-2xl text-left transition flex items-center justify-between group"
               >
                 <div>
-                  <div className="font-bold text-slate-900 text-xs group-hover:text-purple-950">1. Staff Schedule (Clean)</div>
-                  <div className="text-[11px] text-slate-400">Clean rota grid with shift times only. Ideal for WhatsApp / staff share.</div>
+                  <div className="font-bold text-slate-900 text-xs">1. Staff Schedule (Clean)</div>
+                  <div className="text-[11px] text-slate-400">
+                    Clean rota grid for sharing with team ({downloadFormat}).
+                  </div>
                 </div>
                 <Download className="w-4 h-4 text-slate-400 group-hover:text-purple-600 shrink-0 ml-2" />
               </button>
 
               <button
-                onClick={() => handleExportPdf('FINANCIAL')}
-                disabled={isExportingPdf}
+                onClick={() => triggerReportDownload('FINANCIAL')}
+                disabled={isExporting}
                 className="w-full p-3.5 bg-slate-50 hover:bg-purple-50 border border-slate-200 hover:border-purple-300 rounded-2xl text-left transition flex items-center justify-between group"
               >
                 <div>
-                  <div className="font-bold text-slate-900 text-xs group-hover:text-purple-950">2. Complete Financial Breakdown</div>
-                  <div className="text-[11px] text-slate-400">Gross Takings, Net Sales, Itemized Base Pay, NI, Pension & Holiday Accrual.</div>
+                  <div className="font-bold text-slate-900 text-xs">2. Complete Financial Breakdown</div>
+                  <div className="text-[11px] text-slate-400">
+                    Gross Takings, Net Sales, Base Pay, NI, Pension & Holiday ({downloadFormat}).
+                  </div>
                 </div>
                 <Download className="w-4 h-4 text-slate-400 group-hover:text-purple-600 shrink-0 ml-2" />
               </button>
 
               <button
-                onClick={() => handleExportPdf('VARIANCE_REPORT')}
-                disabled={isExportingPdf}
+                onClick={() => triggerReportDownload('VARIANCE_REPORT')}
+                disabled={isExporting}
                 className="w-full p-3.5 bg-purple-50/60 hover:bg-purple-100/80 border border-purple-200 hover:border-purple-400 rounded-2xl text-left transition flex items-center justify-between group"
               >
                 <div>
                   <div className="font-bold text-purple-950 text-xs flex items-center gap-1.5">
                     <GitCompare className="w-3.5 h-3.5 text-purple-700" />
-                    <span>3. Financial Audit + Actual vs. Projected (2-Page PDF)</span>
+                    <span>3. Financial Audit + Actual vs. Projected Variance</span>
                   </div>
                   <div className="text-[11px] text-purple-800/80 mt-0.5">
-                    Page 1: Full financial breakdown. Page 2: Side-by-side Actual vs. Projected variance sheet.
+                    Full financial breakdown + side-by-side variance ({downloadFormat}).
                   </div>
                 </div>
                 <Download className="w-4 h-4 text-purple-600 shrink-0 ml-2" />
@@ -3254,15 +3518,15 @@ export default function App() {
       {/* --- RIGHT-SIDE PREFERENCES DRAWER (SIDEBAR) --- */}
       {showSettings && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex justify-end z-50">
-          <div className="bg-white h-full w-full max-w-2xl shadow-2xl border-l border-slate-200 p-5 sm:p-6 flex flex-col animate-in slide-in-from-right duration-200">
+          <div className="bg-white h-full w-full max-w-2xl shadow-2xl border-l border-slate-200 p-4 sm:p-6 flex flex-col">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm shadow-sm">
-                  <Sliders className="w-5 h-5" />
+                <div className="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold">
+                  <Sliders className="w-4 h-4" />
                 </div>
                 <div>
                   <h2 className="font-extrabold text-slate-900 text-sm">{activeVenue.venue_name} Preferences</h2>
-                  <p className="text-[10px] text-slate-400 font-medium">Roster, Sub-Accounts, Breaks, Categories & Presets</p>
+                  <p className="text-[10px] text-slate-400 font-medium">Roster, PINs, Breaks, Categories, Presets & Holiday Rules</p>
                 </div>
               </div>
               <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700">
@@ -3270,125 +3534,101 @@ export default function App() {
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl mb-4 text-xs font-bold">
-              <button
-                onClick={() => setSettingsTab('STAFF')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'STAFF' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Core Roster
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('COVER_POOL')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'COVER_POOL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Cover ({coverPoolStaff.length})
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('SUB_ACCOUNTS')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'SUB_ACCOUNTS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Loggers ({subAccounts.length})
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('BREAKS')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'BREAKS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Break Rules
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('AVAILABILITY')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'AVAILABILITY' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Availability
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('CATEGORIES')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'CATEGORIES' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Categories
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('PRESETS')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'PRESETS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Presets
-              </button>
-
-              <button
-                onClick={() => setSettingsTab('BENCHMARKS')}
-                className={`py-1.5 px-2.5 rounded-lg transition ${
-                  settingsTab === 'BENCHMARKS' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Benchmarks
-              </button>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl mb-4 text-[10px] sm:text-[11px] font-bold">
+              {[
+                { id: 'STAFF', label: 'Roster & PINs' },
+                { id: 'COVER_POOL', label: `Cover (${coverPoolStaff.length})` },
+                { id: 'HOLIDAY_RULES', label: 'Holiday Rules' },
+                { id: 'BREAKS', label: 'Breaks' },
+                { id: 'AVAILABILITY', label: 'Avail' },
+                { id: 'CATEGORIES', label: 'Categories' },
+                { id: 'PRESETS', label: 'Presets' },
+                { id: 'BENCHMARKS', label: 'Targets' }
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setSettingsTab(t.id)}
+                  className={`py-1 px-2 rounded-lg transition ${
+                    settingsTab === t.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
 
             <div className="flex-1 overflow-y-auto pr-1">
               {settingsTab === 'STAFF' && (
                 <div>
-                  <form onSubmit={handleAddNewStaff} className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl mb-4 text-xs">
+                  <div className="mb-3 p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-600 truncate">
+                      PIN Link: <code className="text-purple-700">/userlogin?venue={activeVenue.holiday_slug}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyPinPortalLink}
+                      className="px-2.5 py-1 bg-slate-900 text-white font-bold rounded-lg text-[10px] flex items-center gap-1 shrink-0"
+                    >
+                      {copiedPinLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedPinLink ? 'Copied' : 'Copy Link'}</span>
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAddNewStaff} className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl mb-4 text-xs">
                     <div className="font-extrabold text-slate-800 mb-2 flex items-center gap-1.5">
                       <UserPlus className="w-3.5 h-3.5 text-purple-600" />
-                      <span>Add Staff or Cover Worker</span>
+                      <span>Add Team Member</span>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2.5">
                       <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
                         <input
                           type="text"
                           required
-                          placeholder="e.g. Stephen"
+                          placeholder="Name"
                           value={newStaffName}
                           onChange={(e) => setNewStaffName(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Phone Number</label>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">4-Digit PIN</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          placeholder="1234"
+                          value={newStaffPin}
+                          onChange={(e) => setNewStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-mono font-bold text-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">PIN Role</label>
+                        <select
+                          value={newStaffRole}
+                          onChange={(e) => setNewStaffRole(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                        >
+                          <option value="user">User (Holidays)</option>
+                          <option value="admin">Admin (Log Hours)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Phone</label>
                         <input
                           type="text"
                           placeholder="07..."
                           value={newStaffPhone}
                           onChange={(e) => setNewStaffPhone(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs text-slate-800"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Email</label>
-                        <input
-                          type="email"
-                          placeholder="name@email.com"
-                          value={newStaffEmail}
-                          onChange={(e) => setNewStaffEmail(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs text-slate-800"
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-slate-800"
                         />
                       </div>
                     </div>
 
-                    <div className="p-2.5 bg-white border border-slate-200/70 rounded-xl mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <label className={`flex items-center gap-2 cursor-pointer font-bold text-xs ${newStaffIsCoverOnly ? 'text-slate-400' : 'text-slate-800'}`}>
+                    <div className="p-2 bg-white border border-slate-200/70 rounded-xl mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <label className={`flex items-center gap-1.5 cursor-pointer font-bold text-[11px] ${newStaffIsCoverOnly ? 'text-slate-400' : 'text-slate-800'}`}>
                         <input
                           type="checkbox"
                           disabled={newStaffIsCoverOnly}
@@ -3396,10 +3636,10 @@ export default function App() {
                           onChange={(e) => setNewStaffIsSalaried(e.target.checked)}
                           className="rounded border-slate-300 text-purple-600"
                         />
-                        <span>Is this a salary role? (Excludes holiday accrual)</span>
+                        <span>Salaried (No holiday accrual)</span>
                       </label>
 
-                      <label className="flex items-center gap-2 cursor-pointer font-bold text-xs text-purple-900">
+                      <label className="flex items-center gap-1.5 cursor-pointer font-bold text-[11px] text-purple-900">
                         <input
                           type="checkbox"
                           checked={newStaffIsCoverOnly}
@@ -3409,35 +3649,35 @@ export default function App() {
                           }}
                           className="rounded border-slate-300 text-purple-600"
                         />
-                        <span>Cover Pool Only (No holiday accrual; NI above £96/wk)</span>
+                        <span>Cover Pool Only</span>
                       </label>
                     </div>
 
                     {!newStaffIsCoverOnly && newStaffIsSalaried ? (
-                      <div className="grid grid-cols-2 gap-2 mb-3">
+                      <div className="grid grid-cols-2 gap-2 mb-2.5">
                         <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Annual Salary Total (£/yr)</label>
+                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Annual Salary (£/yr)</label>
                           <input
                             type="number"
                             required
                             value={newStaffSalary}
                             onChange={(e) => setNewStaffSalary(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                            className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Contract Hours / Wk</label>
+                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Contract Hrs / Wk</label>
                           <input
                             type="number"
                             required
                             value={newStaffContractHours}
                             onChange={(e) => setNewStaffContractHours(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                            className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                           />
                         </div>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 gap-2 mb-3">
+                      <div className="grid grid-cols-2 gap-2 mb-2.5">
                         <div>
                           <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Hourly Rate (£/hr)</label>
                           <input
@@ -3446,54 +3686,45 @@ export default function App() {
                             required
                             value={newStaffRate}
                             onChange={(e) => setNewStaffRate(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                            className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                           />
                         </div>
                         <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Standard Target Hours / Wk</label>
+                          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Target Hrs / Wk</label>
                           <input
                             type="number"
                             value={newStaffTargetHours}
                             onChange={(e) => setNewStaffTargetHours(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                            className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                           />
                         </div>
                       </div>
                     )}
 
-                    {newStaffIsCoverOnly ? (
-                      <div className="p-2.5 bg-sky-50/70 border border-sky-200/80 rounded-xl mb-3 text-[11px] text-sky-900 font-medium">
-                        <strong>Cover Pool Rule Active:</strong> 0% holiday accrual, 0% pension. Employer NI (15%) only applies if weekly payout exceeds £96.
-                      </div>
-                    ) : (
-                      <div className="p-2.5 bg-white border border-slate-200/70 rounded-xl mb-3">
-                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1.5">
-                          Employer On-Cost Rule / Override
+                    {!newStaffIsCoverOnly && (
+                      <div className="p-2 bg-white border border-slate-200/70 rounded-xl mb-3">
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                          On-Cost Rule
                         </label>
-                        <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="flex gap-2">
                           <select
                             value={newStaffOnCostPreset}
                             onChange={(e) => setNewStaffOnCostPreset(e.target.value)}
-                            className="flex-1 bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                            className="flex-1 bg-slate-50 border border-slate-200 rounded-xl p-1.5 font-bold text-slate-800"
                           >
                             {ON_COST_PRESETS.map(p => (
                               <option key={p.id} value={p.id}>{p.label}</option>
                             ))}
                           </select>
                           {newStaffOnCostPreset === 'CUSTOM' && (
-                            <div className="w-full sm:w-28 relative">
-                              <input
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                max="100"
-                                required
-                                value={newStaffCustomOnCost}
-                                onChange={(e) => setNewStaffCustomOnCost(e.target.value)}
-                                className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 pr-6 text-xs font-bold text-slate-800"
-                              />
-                              <span className="absolute right-2.5 top-2 text-xs font-bold text-slate-400">%</span>
-                            </div>
+                            <input
+                              type="number"
+                              step="0.1"
+                              required
+                              value={newStaffCustomOnCost}
+                              onChange={(e) => setNewStaffCustomOnCost(e.target.value)}
+                              className="w-20 bg-slate-50 border border-slate-200 rounded-xl p-1.5 font-bold"
+                            />
                           )}
                         </div>
                       </div>
@@ -3504,59 +3735,51 @@ export default function App() {
                       className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Save into System</span>
+                      <span>Save Team Member</span>
                     </button>
                   </form>
 
                   <div className="space-y-2">
                     {venueStaffList.filter(s => !s.is_cover_only).map(member => {
                       const hasOverride = member.on_cost_pct !== null && member.on_cost_pct !== undefined;
-                      const ruleBadge = member.is_salaried
-                        ? (hasOverride ? `Salary (${Number(member.on_cost_pct).toFixed(1)}% On-Cost, No Hol)` : 'Salary (NI + Pension, No Hol)')
-                        : (hasOverride ? `Override: ${Number(member.on_cost_pct).toFixed(1)}%` : `Default (${WORKSPACE_DEFAULT_ON_COST}%)`);
-
                       return (
-                        <div key={member.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between text-xs">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
+                        <div key={member.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-extrabold text-slate-900">{member.name}</span>
-                              {member.is_salaried ? (
-                                <span className="text-[9px] font-black px-1.5 rounded bg-purple-50 text-purple-800 border border-purple-200">
-                                  Salary: £{Number(member.annual_salary).toLocaleString()}/yr ({member.contract_hours}h)
-                                </span>
-                              ) : (
-                                <span className="text-[9px] font-semibold px-1.5 rounded bg-slate-100 text-slate-700">
-                                  £{Number(member.rate).toFixed(2)}/hr
+                              {member.pin_code && (
+                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-900 text-white">
+                                  PIN {member.pin_code}
                                 </span>
                               )}
-                              <span className={`text-[9px] font-bold px-1.5 rounded border ${
-                                hasOverride 
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200' 
-                                  : 'bg-slate-50 text-slate-500 border-slate-200'
+                              <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                member.access_role === 'admin'
+                                  ? 'bg-purple-100 text-purple-900'
+                                  : 'bg-slate-100 text-slate-600'
                               }`}>
-                                {ruleBadge}
+                                {member.access_role || 'user'}
                               </span>
-                            </div>
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              {member.phone && <span className="mr-2">📞 {member.phone}</span>}
-                              {member.email && <span>✉️ {member.email}</span>}
+                              <span className="text-[9px] font-semibold text-slate-500">
+                                {member.is_salaried ? `£${Number(member.annual_salary).toLocaleString()}/yr` : `£${Number(member.rate).toFixed(2)}/hr`}
+                                {hasOverride ? ` • ${Number(member.on_cost_pct).toFixed(1)}%` : ''}
+                              </span>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               onClick={() => openEditStaffModal(member)}
-                              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg text-[10px] flex items-center gap-1"
+                              className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg"
+                              title="Edit"
                             >
                               <Edit2 className="w-3 h-3" />
-                              <span>Edit Pay & %</span>
                             </button>
                             <button
                               onClick={() => handlePermanentDeleteStaff(member.id, member.name)}
-                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[10px] flex items-center gap-1 transition"
+                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg"
+                              title="Delete"
                             >
                               <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
                             </button>
                           </div>
                         </div>
@@ -3568,158 +3791,155 @@ export default function App() {
 
               {settingsTab === 'COVER_POOL' && (
                 <div className="space-y-3 text-xs">
-                  <div className="p-3 bg-sky-50/80 border border-sky-200/80 rounded-2xl">
-                    <span className="font-extrabold text-sky-950 block">Available Cover Staff Directory</span>
-                    <span className="text-[11px] text-sky-800">
-                      Cover staff do not accrue holiday or pension, do not appear on the staff Holiday Portal, and only incur Employer NI (15%) above £96/wk.
-                    </span>
-                  </div>
-
                   {coverPoolStaff.length === 0 ? (
                     <div className="py-12 text-center text-xs text-slate-400">
-                      No cover staff configured yet. Add one in Core Roster and check "Cover Pool Only".
+                      No cover staff yet. Add one in Roster & PINs and check "Cover Pool Only".
                     </div>
                   ) : (
-                    <div className="space-y-2">
-                      {coverPoolStaff.map(cover => (
-                        <div key={cover.id} className="p-3 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
-                          <div>
-                            <span className="font-extrabold text-slate-900 text-sm">{cover.name}</span>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              £{Number(cover.rate).toFixed(2)}/hr {cover.phone && `• 📞 ${cover.phone}`}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              onClick={() => handleAddCoverToThisWeek(cover)}
-                              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl transition flex items-center gap-1"
-                            >
-                              <UserCheck className="w-3.5 h-3.5" />
-                              <span>Add to {currentViewWeek.weekId}</span>
-                            </button>
-                            <button
-                              onClick={() => handlePermanentDeleteStaff(cover.id, cover.name)}
-                              className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                    coverPoolStaff.map(cover => (
+                      <div key={cover.id} className="p-3 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
+                        <div>
+                          <span className="font-extrabold text-slate-900">{cover.name}</span>
+                          <div className="text-[11px] text-slate-500">£{Number(cover.rate).toFixed(2)}/hr</div>
                         </div>
-                      ))}
-                    </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleAddCoverToThisWeek(cover)}
+                            className="px-2.5 py-1 bg-slate-900 text-white font-bold rounded-lg text-[11px] flex items-center gap-1"
+                          >
+                            <UserCheck className="w-3 h-3" />
+                            <span>Add</span>
+                          </button>
+                          <button
+                            onClick={() => handlePermanentDeleteStaff(cover.id, cover.name)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
                   )}
                 </div>
               )}
 
-              {settingsTab === 'SUB_ACCOUNTS' && (
-                <div className="space-y-4 text-xs">
-                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl flex items-center justify-between gap-2">
-                    <div>
-                      <span className="font-extrabold text-emerald-950 block">Floor Logger Sub-Accounts</span>
-                      <span className="text-[11px] text-emerald-800">
-                        Sub-accounts log into <strong>/subaccount</strong> and can <strong>only</strong> log actual shift hours and daily gross takings.
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCopySubAccountLink}
-                      className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-[11px] flex items-center gap-1 shrink-0"
-                    >
-                      {copiedSubLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedSubLink ? 'Copied' : 'Copy Link'}</span>
-                    </button>
+              {settingsTab === 'HOLIDAY_RULES' && (
+                <form onSubmit={handleSaveHolidayRulesToDb} className="space-y-3.5 text-xs">
+                  <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-2xl">
+                    <span className="font-extrabold text-purple-950 block">Venue Holiday Policy</span>
+                    <span className="text-[11px] text-purple-800">
+                      Calendar turns <strong>Amber</strong> from 1 person off, and turns <strong>Red</strong> at your Max Per Day setting.
+                    </span>
                   </div>
 
-                  <form onSubmit={handleAddSubAccount} className="p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                  <div className="p-3 bg-white border border-slate-200/80 rounded-xl space-y-3">
                     <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
+                      <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                        Max Holidays Per Day (Red Threshold)
+                      </label>
                       <input
-                        type="text"
+                        type="number"
+                        min="1"
+                        max="20"
                         required
-                        placeholder="Supervisor"
-                        value={newSubName}
-                        onChange={(e) => setNewSubName(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold"
+                        value={holidayRules.maxPerDay}
+                        onChange={(e) => setHolidayRules({ ...holidayRules, maxPerDay: Number(e.target.value) })}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
                       />
                     </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Username</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="supervisor_1"
-                        value={newSubUsername}
-                        onChange={(e) => setNewSubUsername(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Passcode</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="passcode"
-                        value={newSubPasscode}
-                        onChange={(e) => setNewSubPasscode(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl transition"
-                    >
-                      Add Sub-Account
-                    </button>
-                  </form>
 
-                  <div className="space-y-2">
-                    {subAccounts.map((sa) => (
-                      <div key={sa.id} className="p-3 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
-                        <div>
-                          <span className="font-extrabold text-slate-900">{sa.name}</span>
-                          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                            @{sa.username} • PIN: <strong>{sa.passcode}</strong>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => handleDeleteSubAccount(sa.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                          Lead Time: 1–5 Days
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="180"
+                          required
+                          value={holidayRules.leadTimeShortDays}
+                          onChange={(e) => setHolidayRules({ ...holidayRules, leadTimeShortDays: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        />
                       </div>
-                    ))}
+
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                          Lead Time: 1 Week+
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="365"
+                          required
+                          value={holidayRules.leadTimeLongDays}
+                          onChange={(e) => setHolidayRules({ ...holidayRules, leadTimeLongDays: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900 block">Consecutive Fridays & Saturdays</span>
+                        <span className="text-[10px] text-slate-500">
+                          Allow back-to-back standalone weekend requests.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHolidayRules({
+                            ...holidayRules,
+                            allowConsecutiveWeekends: !holidayRules.allowConsecutiveWeekends
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] border shrink-0 ${
+                          holidayRules.allowConsecutiveWeekends
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-200 text-slate-800 border-slate-300'
+                        }`}
+                      >
+                        {holidayRules.allowConsecutiveWeekends ? 'ALLOWED' : 'BLOCKED'}
+                      </button>
+                    </div>
                   </div>
-                </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl transition"
+                  >
+                    Save Holiday Rules
+                  </button>
+                </form>
               )}
 
               {settingsTab === 'BREAKS' && (
                 <div className="space-y-4 text-xs">
-                  <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-2xl flex items-center justify-between gap-3">
+                  <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl flex items-center justify-between gap-2">
                     <div>
-                      <span className="font-extrabold text-slate-900 text-sm block">Paid vs. Unpaid Break Policy</span>
+                      <span className="font-extrabold text-slate-900 block">Break Deduction Policy</span>
                       <span className="text-[11px] text-slate-500">
-                        When <strong>Unpaid</strong>, qualifying break minutes are deducted from hourly staff paid shift hours. Salaried staff retain full hours toward contract targets.
+                        Unpaid deducts break minutes from hourly staff shifts.
                       </span>
                     </div>
-
                     <button
                       type="button"
                       onClick={handleTogglePaidBreaks}
-                      className={`px-3.5 py-2 rounded-xl font-extrabold text-xs border transition shrink-0 ${
+                      className={`px-3 py-1.5 rounded-xl font-extrabold text-[11px] border shrink-0 ${
                         breakRules.paid
                           ? 'bg-emerald-600 text-white border-emerald-600'
                           : 'bg-amber-50 text-amber-900 border-amber-300'
                       }`}
                     >
-                      {breakRules.paid ? 'Breaks Are PAID' : 'Breaks Are UNPAID'}
+                      {breakRules.paid ? 'PAID' : 'UNPAID'}
                     </button>
                   </div>
 
                   <form onSubmit={handleAddBreakTier} className="p-3 bg-white border border-slate-200 rounded-xl flex items-end gap-2">
                     <div className="flex-1">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Hours Threshold (Over X hrs)</label>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Min Shift Hours</label>
                       <input
                         type="number"
                         step="0.01"
@@ -3728,11 +3948,11 @@ export default function App() {
                         required
                         value={newBreakMinHours}
                         onChange={(e) => setNewBreakMinHours(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-1.5 font-bold"
                       />
                     </div>
                     <div className="flex-1">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Break Minutes</label>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Break Mins</label>
                       <input
                         type="number"
                         min="5"
@@ -3740,36 +3960,36 @@ export default function App() {
                         required
                         value={newBreakMinutes}
                         onChange={(e) => setNewBreakMinutes(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl p-1.5 font-bold"
                       />
                     </div>
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition"
-                    >
-                      Add Rule
+                    <button type="submit" className="px-3.5 py-2 bg-slate-900 text-white font-bold rounded-xl">
+                      Add
                     </button>
                   </form>
 
-                  <div className="space-y-2">
-                    {(breakRules.tiers || []).map((tier, idx) => (
-                      <div key={idx} className="p-3 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
-                        <div className="flex items-center gap-2.5">
-                          <Coffee className="w-4 h-4 text-amber-600" />
-                          <span className="font-extrabold text-slate-900">{tier.minHours}+ hours</span>
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
-                            {tier.breakMinutes} mins ({breakRules.paid ? 'Paid' : 'Unpaid'})
-                          </span>
+                  {(breakRules.tiers || []).length === 0 ? (
+                    <div className="py-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                      No break rules configured yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(breakRules.tiers || []).map((tier, idx) => (
+                        <div key={idx} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <Coffee className="w-3.5 h-3.5 text-amber-600" />
+                            <span className="font-extrabold text-slate-900">{tier.minHours}+ hrs</span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900">
+                              {tier.breakMinutes}m
+                            </span>
+                          </div>
+                          <button onClick={() => handleRemoveBreakTier(idx)} className="p-1 text-slate-400 hover:text-rose-600">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <button
-                          onClick={() => handleRemoveBreakTier(idx)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3779,18 +3999,18 @@ export default function App() {
                     <div className="py-12 text-center text-slate-400">No core staff added yet.</div>
                   ) : (
                     venueStaffList.filter(s => !s.is_cover_only).map(member => (
-                      <div key={member.id} className="p-3 bg-white border border-slate-200/80 rounded-xl">
-                        <div className="font-extrabold text-slate-900 text-xs mb-2">{member.name}</div>
+                      <div key={member.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl">
+                        <div className="font-extrabold text-slate-900 text-xs mb-1.5">{member.name}</div>
                         <div className="grid grid-cols-7 gap-1">
                           {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => {
                             const cur = member.availability ? member.availability[day] || 'FULL' : 'FULL';
                             return (
-                              <div key={day} className="text-center p-1 bg-slate-50 rounded-lg border border-slate-200">
-                                <span className="text-[9px] font-black uppercase text-slate-400 block mb-0.5">{day}</span>
+                              <div key={day} className="text-center p-1 bg-slate-50 rounded border border-slate-200">
+                                <span className="text-[8px] font-black uppercase text-slate-400 block">{day}</span>
                                 <select
                                   value={cur}
                                   onChange={(e) => handleUpdateAvailability(member.id, day, e.target.value)}
-                                  className="w-full text-[10px] font-bold rounded p-0.5 border bg-white text-slate-700 border-slate-200"
+                                  className="w-full text-[9px] font-bold rounded bg-white text-slate-700"
                                 >
                                   <option value="FULL">FULL</option>
                                   <option value="AM">AM</option>
@@ -3811,36 +4031,30 @@ export default function App() {
                 <div className="space-y-4 text-xs">
                   <form onSubmit={handleAddCategory} className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-end gap-2">
                     <div className="flex-1">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">New Category Name</label>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category Name</label>
                       <input
                         type="text"
                         required
-                        placeholder="Create your first shift category..."
+                        placeholder="Add category..."
                         value={newCatLabel}
                         onChange={(e) => setNewCatLabel(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
                       />
                     </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Color</label>
-                      <input
-                        type="color"
-                        value={newCatColor}
-                        onChange={(e) => setNewCatColor(e.target.value)}
-                        className="h-8 w-12 rounded cursor-pointer border border-slate-200"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition"
-                    >
+                    <input
+                      type="color"
+                      value={newCatColor}
+                      onChange={(e) => setNewCatColor(e.target.value)}
+                      className="h-9 w-11 rounded cursor-pointer border border-slate-200"
+                    />
+                    <button type="submit" className="px-3.5 py-2 bg-slate-900 text-white font-bold rounded-xl">
                       Add
                     </button>
                   </form>
 
                   {categories.length === 0 ? (
                     <div className="py-10 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
-                      No categories configured yet. Add categories above to color-code shifts.
+                      Using single pale-blue Default style until you add custom categories.
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -3854,13 +4068,13 @@ export default function App() {
                                   type="color"
                                   value={editCategoryColor}
                                   onChange={(e) => setEditCategoryColor(e.target.value)}
-                                  className="h-7 w-10 rounded cursor-pointer border border-slate-200"
+                                  className="h-7 w-9 rounded cursor-pointer"
                                 />
                                 <input
                                   type="text"
                                   value={editCategoryLabel}
                                   onChange={(e) => setEditCategoryLabel(e.target.value)}
-                                  className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-1.5 font-bold text-xs"
+                                  className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-1.5 font-bold"
                                 />
                                 <button onClick={() => handleSaveEditCategory(cat.id)} className="p-1.5 bg-emerald-600 text-white rounded-lg">
                                   <Check className="w-3.5 h-3.5" />
@@ -3871,8 +4085,8 @@ export default function App() {
                               </div>
                             ) : (
                               <>
-                                <div className="flex items-center gap-2.5">
-                                  <span className="w-4 h-4 rounded-full" style={{ backgroundColor: cat.color }} />
+                                <div className="flex items-center gap-2">
+                                  <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: cat.color }} />
                                   <span className="font-extrabold text-slate-900">{cat.label}</span>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -3897,16 +4111,14 @@ export default function App() {
                 <div className="space-y-4 text-xs">
                   <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl flex items-center justify-between gap-2">
                     <div>
-                      <span className="font-extrabold text-purple-950 block">Rota Shift Card Presentation</span>
-                      <span className="text-[11px] text-purple-800">
-                        Choose whether shifts on the grid display their <strong>Time Range</strong> or their <strong>Shift Label Name</strong>.
-                      </span>
+                      <span className="font-extrabold text-purple-950 block">Shift Card Display</span>
+                      <span className="text-[11px] text-purple-800">Show shift times or label name.</span>
                     </div>
                     <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-purple-200 shrink-0 font-bold">
                       <button
                         type="button"
                         onClick={() => handleToggleShiftDisplayMode('TIME')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] transition ${
+                        className={`px-2 py-1 rounded-lg text-[10px] ${
                           shiftDisplayMode === 'TIME' ? 'bg-slate-900 text-white' : 'text-slate-600'
                         }`}
                       >
@@ -3915,35 +4127,34 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleToggleShiftDisplayMode('LABEL')}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] transition ${
+                        className={`px-2 py-1 rounded-lg text-[10px] ${
                           shiftDisplayMode === 'LABEL' ? 'bg-slate-900 text-white' : 'text-slate-600'
                         }`}
                       >
-                        Shift Label
+                        Label
                       </button>
                     </div>
                   </div>
 
                   <form onSubmit={handleAddPreset} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
-                    <span className="font-extrabold text-slate-900 block">Create Shift Preset</span>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className="col-span-2">
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Shift Label Name</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Shift Label</label>
                         <input
                           type="text"
                           required
-                          placeholder="e.g. Early Prep / Late Close"
+                          placeholder="e.g. Prep / Close"
                           value={newPresetLabel}
                           onChange={(e) => setNewPresetLabel(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Day Slot</label>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Day</label>
                         <select
                           value={presetDayTarget}
                           onChange={(e) => setPresetDayTarget(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
                         >
                           <option value="default">Default</option>
                           <option value="mon">Mon</option>
@@ -3955,19 +4166,20 @@ export default function App() {
                           <option value="sun">Sun</option>
                         </select>
                       </div>
-                      <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category</label>
-                        <select
-                          value={newPresetCategory}
-                          onChange={(e) => setNewPresetCategory(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-xs font-semibold text-slate-800"
-                        >
-                          <option value="">None</option>
-                          {categories.map(c => (
-                            <option key={c.id} value={c.id}>{c.label}</option>
-                          ))}
-                        </select>
-                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category</label>
+                      <select
+                        value={newPresetCategory}
+                        onChange={(e) => setNewPresetCategory(e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-semibold"
+                      >
+                        <option value="DEFAULT">Default (Pale Blue)</option>
+                        {categories.map(c => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -3975,10 +4187,7 @@ export default function App() {
                       <QuickTimePad label="End" value24={newPresetEnd} onChange24={setNewPresetEnd} />
                     </div>
 
-                    <button
-                      type="submit"
-                      className="w-full py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition"
-                    >
+                    <button type="submit" className="w-full py-2 bg-slate-900 text-white font-bold rounded-xl">
                       Add Preset
                     </button>
                   </form>
@@ -3988,28 +4197,25 @@ export default function App() {
                       const list = presetsByDay[dayKey] || [];
                       if (list.length === 0) return null;
                       return (
-                        <div key={dayKey} className="p-3 bg-white border border-slate-200/80 rounded-xl">
-                          <span className="font-extrabold text-slate-900 uppercase text-[11px] block mb-2">
-                            {dayKey} Presets
+                        <div key={dayKey} className="p-2.5 bg-white border border-slate-200/80 rounded-xl">
+                          <span className="font-extrabold text-slate-900 uppercase text-[10px] block mb-1.5">
+                            {dayKey}
                           </span>
                           <div className="space-y-1">
                             {list.map((p, idx) => {
                               const cat = getCategoryConfig(p.categoryId);
                               return (
                                 <div key={idx} className="p-1.5 bg-slate-50 border border-slate-200/60 rounded-lg flex items-center justify-between text-xs">
-                                  <div className="flex items-center gap-2">
-                                    {p.categoryId && <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.color }} />}
-                                    <span className="font-bold text-slate-800">{p.label}</span>
+                                  <div className="flex items-center gap-2 truncate">
+                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
+                                    <span className="font-bold text-slate-800 truncate">{p.label}</span>
                                     {p.start && p.end && (
-                                      <span className="text-[10px] text-slate-400">
-                                        ({format12Hour(p.start)} – {format12Hour(p.end)})
+                                      <span className="text-[10px] text-slate-400 shrink-0">
+                                        ({format12Hour(p.start)}–{format12Hour(p.end)})
                                       </span>
                                     )}
                                   </div>
-                                  <button
-                                    onClick={() => handleRemovePreset(dayKey, idx)}
-                                    className="p-1 text-slate-400 hover:text-rose-600 rounded"
-                                  >
+                                  <button onClick={() => handleRemovePreset(dayKey, idx)} className="p-1 text-slate-400 hover:text-rose-600">
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
@@ -4025,26 +4231,26 @@ export default function App() {
 
               {settingsTab === 'BENCHMARKS' && (
                 <div className="space-y-4 text-xs">
-                  <div className="grid grid-cols-7 gap-1.5 mb-4">
+                  <div className="grid grid-cols-7 gap-1 mb-3">
                     {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => (
-                      <div key={day} className="p-2 bg-slate-50 border border-slate-200/80 rounded-xl text-center">
-                        <span className="text-[10px] font-black uppercase text-slate-500 block mb-1">{day}</span>
-                        <div className="mb-1.5">
-                          <label className="text-[9px] text-slate-400 block mb-0.5">Hours</label>
+                      <div key={day} className="p-1.5 bg-slate-50 border border-slate-200/80 rounded-xl text-center">
+                        <span className="text-[9px] font-black uppercase text-slate-500 block mb-1">{day}</span>
+                        <div className="mb-1">
+                          <label className="text-[8px] text-slate-400 block">Hrs</label>
                           <input
                             type="number"
-                            value={benchmarks.hours[day] ?? ''}
+                            value={benchmarks.hours[day] ?? 0}
                             onChange={(e) => handleBenchmarkHourChange(day, e.target.value)}
-                            className="w-full text-center bg-white border border-slate-200 rounded p-1 text-xs font-bold"
+                            className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] text-slate-400 block mb-0.5">Staff</label>
+                          <label className="text-[8px] text-slate-400 block">Staff</label>
                           <input
                             type="number"
-                            value={benchmarks.staffCount[day] ?? ''}
+                            value={benchmarks.staffCount[day] ?? 0}
                             onChange={(e) => handleBenchmarkStaffChange(day, e.target.value)}
-                            className="w-full text-center bg-white border border-slate-200 rounded p-1 text-xs font-bold"
+                            className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
                           />
                         </div>
                       </div>
@@ -4054,7 +4260,7 @@ export default function App() {
                     onClick={handleSaveBenchmarksToDb}
                     className="w-full py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition"
                   >
-                    Save Benchmarks
+                    Save Targets
                   </button>
                 </div>
               )}
@@ -4063,13 +4269,13 @@ export default function App() {
         </div>
       )}
 
-      {/* --- EDIT STAFF PAY & ON-COST MODAL --- */}
+      {/* --- EDIT STAFF MODAL --- */}
       {editingStaffMember && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-5 sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-400">Edit Staff Profile</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">Edit Staff</span>
                 <h3 className="font-extrabold text-slate-900 text-base">{editingStaffMember.name}</h3>
               </div>
               <button onClick={() => setEditingStaffMember(null)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
@@ -4078,7 +4284,7 @@ export default function App() {
             </div>
 
             <form onSubmit={handleSaveEditStaff} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
                   <input
@@ -4090,27 +4296,31 @@ export default function App() {
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Phone</label>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">4-Digit PIN</label>
                   <input
                     type="text"
-                    value={editStaffPhone}
-                    onChange={(e) => setEditStaffPhone(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={editStaffPin}
+                    onChange={(e) => setEditStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-mono font-bold"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={editStaffEmail}
-                    onChange={(e) => setEditStaffEmail(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2"
-                  />
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Role</label>
+                  <select
+                    value={editStaffRole}
+                    onChange={(e) => setEditStaffRole(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                  >
+                    <option value="user">User</option>
+                    <option value="admin">Admin</option>
+                  </select>
                 </div>
               </div>
 
               {!editingStaffMember.is_cover_only && (
-                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
                   <label className="flex items-center gap-2 cursor-pointer font-bold text-xs text-slate-800">
                     <input
                       type="checkbox"
@@ -4118,7 +4328,7 @@ export default function App() {
                       onChange={(e) => setEditStaffIsSalaried(e.target.checked)}
                       className="rounded border-slate-300 text-purple-600"
                     />
-                    <span>Is this a salary role? (Excludes holiday accrual)</span>
+                    <span>Salaried (No holiday accrual)</span>
                   </label>
                 </div>
               )}
@@ -4126,7 +4336,7 @@ export default function App() {
               {!editingStaffMember.is_cover_only && editStaffIsSalaried ? (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Annual Salary (£/yr)</label>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Salary (£/yr)</label>
                     <input
                       type="number"
                       required
@@ -4136,7 +4346,7 @@ export default function App() {
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Contract Hours / Wk</label>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Contract Hrs</label>
                     <input
                       type="number"
                       required
@@ -4149,7 +4359,7 @@ export default function App() {
               ) : (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Hourly Rate (£/hr)</label>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Rate (£/hr)</label>
                     <input
                       type="number"
                       step="0.05"
@@ -4160,7 +4370,7 @@ export default function App() {
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Target Hours / Wk</label>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Target Hrs</label>
                     <input
                       type="number"
                       value={editStaffTargetHours}
@@ -4172,34 +4382,29 @@ export default function App() {
               )}
 
               {!editingStaffMember.is_cover_only && (
-                <div className="p-2.5 bg-purple-50/40 border border-purple-200/80 rounded-xl">
-                  <label className="text-[10px] font-bold text-purple-950 uppercase block mb-1.5">
-                    Employer On-Cost Rule / Override (%)
+                <div className="p-2 bg-purple-50/40 border border-purple-200/80 rounded-xl">
+                  <label className="text-[10px] font-bold text-purple-950 uppercase block mb-1">
+                    On-Cost Rule
                   </label>
                   <div className="flex gap-2">
                     <select
                       value={editStaffOnCostPreset}
                       onChange={(e) => setEditStaffOnCostPreset(e.target.value)}
-                      className="flex-1 bg-white border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                      className="flex-1 bg-white border border-slate-200 rounded-xl p-1.5 font-bold text-slate-800"
                     >
                       {ON_COST_PRESETS.map(p => (
                         <option key={p.id} value={p.id}>{p.label}</option>
                       ))}
                     </select>
                     {editStaffOnCostPreset === 'CUSTOM' && (
-                      <div className="w-24 relative">
-                        <input
-                          type="number"
-                          step="0.1"
-                          min="0"
-                          max="100"
-                          required
-                          value={editStaffCustomOnCost}
-                          onChange={(e) => setEditStaffCustomOnCost(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 pr-6 text-xs font-bold text-slate-800"
-                        />
-                        <span className="absolute right-2.5 top-2 text-xs font-bold text-slate-400">%</span>
-                      </div>
+                      <input
+                        type="number"
+                        step="0.1"
+                        required
+                        value={editStaffCustomOnCost}
+                        onChange={(e) => setEditStaffCustomOnCost(e.target.value)}
+                        className="w-20 bg-white border border-slate-200 rounded-xl p-1.5 font-bold"
+                      />
                     )}
                   </div>
                 </div>
@@ -4209,15 +4414,15 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setEditingStaffMember(null)}
-                  className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 rounded-xl transition"
+                  className="flex-1 py-2.5 bg-slate-100 font-bold text-slate-700 rounded-xl"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 font-bold text-white rounded-xl transition"
+                  className="flex-1 py-2.5 bg-slate-900 font-bold text-white rounded-xl"
                 >
-                  Save Changes
+                  Save
                 </button>
               </div>
             </form>
@@ -4231,182 +4436,156 @@ export default function App() {
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl p-5 sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+                <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
                   <h2 className="font-extrabold text-slate-900 text-sm">Holiday Desk</h2>
-                  <p className="text-[10px] text-slate-400 font-medium">
-                    Click any request to jump directly to its week
-                  </p>
+                  <p className="text-[10px] text-slate-400 font-medium">Tap any request to jump to its week</p>
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   onClick={handleCopyStaffHolidayLink}
-                  className="px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1"
+                  className="px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 rounded-xl text-[11px] font-bold flex items-center gap-1"
                 >
                   {copiedStaffLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedStaffLink ? 'Link Copied' : 'Copy Staff Link'}</span>
+                  <span>{copiedStaffLink ? 'Copied' : 'Copy Link'}</span>
                 </button>
-                <button onClick={() => setShowGmPortal(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700">
+                <button onClick={() => setShowGmPortal(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div>
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-3 text-xs font-bold">
-                <button
-                  onClick={() => setGmPortalTab('QUEUE')}
-                  className={`py-1.5 rounded-lg transition flex items-center justify-center gap-1.5 ${
-                    gmPortalTab === 'QUEUE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <ClipboardList className="w-3.5 h-3.5" />
-                  <span>Requests Queue ({holidayRequests.length})</span>
-                </button>
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-3 text-xs font-bold">
+              <button
+                onClick={() => setGmPortalTab('QUEUE')}
+                className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 ${
+                  gmPortalTab === 'QUEUE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Queue ({holidayRequests.length})</span>
+              </button>
+              <button
+                onClick={() => setGmPortalTab('ACTIVITY')}
+                className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 ${
+                  gmPortalTab === 'ACTIVITY' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                }`}
+              >
+                <Bell className="w-3.5 h-3.5 text-purple-600" />
+                <span>Log ({activityLogs.length})</span>
+              </button>
+            </div>
 
-                <button
-                  onClick={() => setGmPortalTab('ACTIVITY')}
-                  className={`py-1.5 rounded-lg transition flex items-center justify-center gap-1.5 ${
-                    gmPortalTab === 'ACTIVITY' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <Bell className="w-3.5 h-3.5 text-purple-600" />
-                  <span>Activity & Alerts ({activityLogs.length})</span>
-                </button>
-              </div>
-
-              {gmPortalTab === 'QUEUE' && (
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3 text-xs">
-                    <div className="flex items-center gap-1 font-bold">
-                      {['ALL', 'PENDING', 'APPROVED'].map(f => (
-                        <button
-                          key={f}
-                          onClick={() => setGmFilter(f)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] transition ${
-                            gmFilter === f ? 'bg-slate-900 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                          }`}
-                        >
-                          {f}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold text-slate-600">
+            {gmPortalTab === 'QUEUE' ? (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3 text-xs">
+                  <div className="flex items-center gap-1 font-bold">
+                    {['ALL', 'PENDING', 'APPROVED'].map(f => (
                       <button
-                        onClick={() => setGmSortBy('SUBMISSION')}
-                        className={`px-2 py-0.5 rounded-md transition ${
-                          gmSortBy === 'SUBMISSION' ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'
+                        key={f}
+                        onClick={() => setGmFilter(f)}
+                        className={`px-2 py-1 rounded-lg text-[10px] ${
+                          gmFilter === f ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        Submission Order
+                        {f}
                       </button>
-                      <button
-                        onClick={() => setGmSortBy('HOLIDAY_DATE')}
-                        className={`px-2 py-0.5 rounded-md transition ${
-                          gmSortBy === 'HOLIDAY_DATE' ? 'bg-white text-slate-900 shadow-2xs' : 'hover:text-slate-900'
-                        }`}
-                      >
-                        Holiday Date
-                      </button>
-                    </div>
+                    ))}
                   </div>
-
-                  <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                    {sortedAndFilteredRequests.length === 0 ? (
-                      <div className="py-12 text-center text-xs text-slate-400">No requests in this view.</div>
-                    ) : (
-                      sortedAndFilteredRequests.map(req => {
-                        const isPending = req.status === 'pending';
-                        const isApproved = req.status === 'approved';
-
-                        return (
-                          <div 
-                            key={req.id} 
-                            className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl flex flex-col gap-1.5 text-xs hover:border-purple-300 transition cursor-pointer"
-                            onClick={() => handleJumpToHolidayWeek(req.start_date)}
-                          >
-                            <div className="flex items-start justify-between">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-black text-slate-900 text-sm">{req.staff_name}</span>
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 border border-purple-200/60">
-                                    {req.total_days} {req.total_days === 1 ? 'day' : 'days'}
-                                  </span>
-                                  <span className="text-[10px] font-bold text-purple-600 underline">
-                                    Jump to Week
-                                  </span>
-                                </div>
-                                <div className="font-semibold text-slate-800 text-xs mt-1">
-                                  {formatRange(req.start_date, req.end_date)}
-                                </div>
-                              </div>
-
-                              <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
-                                isApproved ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                              }`}>
-                                {req.status}
-                              </span>
-                            </div>
-
-                            {req.notes && (
-                              <div className="text-[11px] text-slate-600 bg-white p-2 rounded-xl border border-slate-100 italic">
-                                "{req.notes}"
-                              </div>
-                            )}
-
-                            {isPending && (
-                              <div 
-                                className="flex items-center gap-2 pt-1 border-t border-slate-200/60 mt-1" 
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <button
-                                  onClick={() => updateHolidayStatus(req.id, 'approved')}
-                                  className="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center gap-1"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve
-                                </button>
-                                <button
-                                  onClick={() => updateHolidayStatus(req.id, 'rejected')}
-                                  className="flex-1 py-1.5 bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl font-bold text-xs transition flex items-center justify-center gap-1"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" /> Decline
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
+                  <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold text-slate-600">
+                    <button
+                      onClick={() => setGmSortBy('SUBMISSION')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        gmSortBy === 'SUBMISSION' ? 'bg-white text-slate-900' : ''
+                      }`}
+                    >
+                      Submitted
+                    </button>
+                    <button
+                      onClick={() => setGmSortBy('HOLIDAY_DATE')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        gmSortBy === 'HOLIDAY_DATE' ? 'bg-white text-slate-900' : ''
+                      }`}
+                    >
+                      Date
+                    </button>
                   </div>
                 </div>
-              )}
 
-              {gmPortalTab === 'ACTIVITY' && (
-                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {activityLogs.length === 0 ? (
-                    <div className="py-12 text-center text-xs text-slate-400">No activity recorded yet.</div>
+                <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+                  {sortedAndFilteredRequests.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-400">No requests here.</div>
                   ) : (
-                    activityLogs.map(log => (
-                      <div key={log.id} className="p-2.5 bg-slate-50 border border-slate-200/70 rounded-xl text-xs flex items-start gap-2.5">
-                        <div className="flex-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-extrabold text-slate-900">{log.staff_name}</span>
-                            <span className="text-[10px] text-slate-400">
-                              {new Date(log.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                            </span>
+                    sortedAndFilteredRequests.map(req => (
+                      <div
+                        key={req.id}
+                        onClick={() => handleJumpToHolidayWeek(req.start_date)}
+                        className="p-3 bg-slate-50 border border-slate-200/80 rounded-2xl flex flex-col gap-1.5 text-xs hover:border-purple-300 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-black text-slate-900">{req.staff_name}</span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-50 text-purple-700">
+                                {req.total_days}d
+                              </span>
+                            </div>
+                            <div className="text-slate-700 text-xs mt-0.5">
+                              {formatRange(req.start_date, req.end_date)}
+                            </div>
                           </div>
-                          <p className="text-[11px] text-slate-600 mt-0.5">{log.details}</p>
+                          <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                            req.status === 'approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {req.status}
+                          </span>
                         </div>
+
+                        {req.notes && (
+                          <div className="text-[11px] text-slate-600 bg-white p-2 rounded-xl border border-slate-100 italic">
+                            "{req.notes}"
+                          </div>
+                        )}
+
+                        {req.status === 'pending' && (
+                          <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              onClick={() => updateHolidayStatus(req.id, 'approved')}
+                              className="flex-1 py-1.5 bg-emerald-600 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                            </button>
+                            <button
+                              onClick={() => updateHolidayStatus(req.id, 'rejected')}
+                              className="flex-1 py-1.5 bg-white border border-rose-200 text-rose-700 rounded-xl font-bold text-xs flex items-center justify-center gap-1"
+                            >
+                              <XCircle className="w-3.5 h-3.5" /> Decline
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
                 </div>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                {activityLogs.map(log => (
+                  <div key={log.id} className="p-2.5 bg-slate-50 border border-slate-200/70 rounded-xl text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-900">{log.staff_name}</span>
+                      <span className="text-[10px] text-slate-400">
+                        {new Date(log.created_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">{log.details}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4417,21 +4596,21 @@ export default function App() {
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-5 sm:p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm shadow-sm">
+                <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold">
                   <CalendarX2 className="w-5 h-5 text-amber-400" />
                 </div>
                 <div>
-                  <h2 className="font-extrabold text-slate-900 text-sm">Lock Custom Dates</h2>
-                  <p className="text-[10px] text-slate-400 font-medium">Prevent holiday requests on blackout dates</p>
+                  <h2 className="font-extrabold text-slate-900 text-sm">Lock Dates</h2>
+                  <p className="text-[10px] text-slate-400">Block holiday requests on specific dates</p>
                 </div>
               </div>
-              <button onClick={() => setShowDateLocker(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700">
+              <button onClick={() => setShowDateLocker(false)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={addLockedDate} className="space-y-3 mb-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <form onSubmit={addLockedDate} className="space-y-3 mb-4 text-xs">
+              <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Date</label>
                   <input
@@ -4439,49 +4618,45 @@ export default function App() {
                     required
                     value={newLockDate}
                     onChange={(e) => setNewLockDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs font-bold text-slate-800"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Reason / Note</label>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Reason</label>
                   <input
                     type="text"
                     required
                     value={newLockReason}
                     onChange={(e) => setNewLockReason(e.target.value)}
-                    placeholder="e.g. Hogmanay / Private Hire"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-xs font-semibold text-slate-800"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-semibold"
                   />
                 </div>
               </div>
 
-              <button type="submit" className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5">
+              <button type="submit" className="w-full py-2 bg-slate-900 text-white font-bold rounded-xl flex items-center justify-center gap-1.5">
                 <Lock className="w-3.5 h-3.5" />
-                <span>Lock This Date</span>
+                <span>Lock Date</span>
               </button>
             </form>
 
-            <div className="border-t border-slate-100 pt-3">
-              <span className="text-[10px] font-bold text-slate-400 uppercase block mb-2">Locked Dates ({lockedDates.length})</span>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                {lockedDates.map(l => (
-                  <div key={l.date} className="p-2 bg-slate-50 border border-slate-200/80 rounded-xl flex items-center justify-between text-xs">
-                    <div>
-                      <span className="font-extrabold text-slate-900">{formatFriendlyDate(l.date, true)}</span>
-                      <span className="text-[10px] text-slate-500 ml-2">({l.reason})</span>
-                    </div>
-                    <button onClick={() => removeLockedDate(l.date)} className="p-1 hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+            <div className="space-y-1.5 max-h-44 overflow-y-auto">
+              {lockedDates.map(l => (
+                <div key={l.date} className="p-2 bg-slate-50 border border-slate-200/80 rounded-xl flex items-center justify-between text-xs">
+                  <div>
+                    <span className="font-extrabold text-slate-900">{formatFriendlyDate(l.date, true)}</span>
+                    <span className="text-[10px] text-slate-500 ml-2">({l.reason})</span>
                   </div>
-                ))}
-              </div>
+                  <button onClick={() => removeLockedDate(l.date)} className="p-1 text-slate-400 hover:text-rose-600">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </div>
       )}
 
-      {/* --- SHIFT PRESET & 15-MIN / AM-PM PAD POPUP --- */}
+      {/* --- SHIFT SELECTOR WITH BAKED-IN TOP BUTTONS & 15-MIN / AM-PM PAD --- */}
       {activeCell && !isPublished && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-4 max-h-[92vh] overflow-y-auto">
@@ -4492,64 +4667,89 @@ export default function App() {
                   {staff.find(s => s.id === activeCell.staffId)?.name} • {activeCell.dayKey.toUpperCase()}
                 </div>
               </div>
-              <button onClick={() => setActiveCell(null)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700">
+              <button onClick={() => setActiveCell(null)} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="mb-4">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Quick Actions & {activeCell.dayKey.toUpperCase()} Presets
+            {/* 4 Baked-In Quick Buttons Up Top */}
+            <div className="mb-3">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
+                Quick Status
               </span>
-              <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 <button
+                  type="button"
                   onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Set OFF', isOff: true })}
-                  className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-purple-300 hover:bg-purple-50/40 text-left text-xs transition"
+                  className="p-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-xs text-center transition"
                 >
                   Set OFF
                 </button>
                 <button
-                  onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Paid Holiday (Accrual)', isPaidHoliday: true })}
-                  className="p-2 rounded-lg border border-sky-200 bg-sky-50/70 text-sky-900 font-semibold hover:bg-sky-100 text-left text-xs transition flex items-center gap-1.5"
+                  type="button"
+                  onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Paid Holiday', isPaidHoliday: true })}
+                  className="p-2 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold text-xs flex items-center justify-center gap-1 transition"
                 >
                   <Umbrella className="w-3 h-3 text-sky-600 shrink-0" />
                   <span>Paid Holiday</span>
                 </button>
-
-                {activeCellPresets.map((preset, idx) => {
-                  const cat = getCategoryConfig(preset.categoryId);
-                  return (
-                    <button
-                      key={idx}
-                      onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, preset)}
-                      className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-purple-300 hover:bg-purple-50/40 text-left text-xs transition flex items-center gap-1.5"
-                    >
-                      {preset.categoryId && (
-                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
-                      )}
-                      <span className="truncate">{preset.label}</span>
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Unpaid Leave', isUnpaidLeave: true })}
+                  className="p-2 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs text-center transition"
+                >
+                  Unpaid Leave
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'SSP 🤒', isSsp: true })}
+                  className="p-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-900 font-bold text-xs text-center transition"
+                >
+                  SSP 🤒
+                </button>
               </div>
             </div>
+
+            {/* Configured Custom Presets Only (Never Re-Seeded) */}
+            {activeCellPresets.length > 0 && (
+              <div className="mb-3">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  {activeCell.dayKey.toUpperCase()} Presets
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                  {activeCellPresets.map((preset, idx) => {
+                    const cat = getCategoryConfig(preset.categoryId);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, preset)}
+                        className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-blue-300 text-left text-xs flex items-center gap-1.5 truncate"
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
+                        <span className="truncate">{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="pt-3 border-t border-slate-100 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                   15-Min Shift Pad (1–12 + AM/PM)
                 </span>
-                {categories.length > 0 && (
-                  <select
-                    value={customCategory}
-                    onChange={(e) => setCustomCategory(e.target.value)}
-                    className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800"
-                  >
-                    {categories.map(c => (
-                      <option key={c.id} value={c.id}>{c.label}</option>
-                    ))}
-                  </select>
-                )}
+                <select
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-800"
+                >
+                  <option value="DEFAULT">Default (Pale Blue)</option>
+                  {categories.map(c => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -4557,7 +4757,7 @@ export default function App() {
                 <QuickTimePad label="End" value24={customEnd} onChange24={setCustomEnd} />
               </div>
 
-              <button onClick={applyCustomShift} className="w-full py-2 bg-slate-900 text-white rounded-lg font-bold text-xs hover:bg-slate-800 transition shadow-sm">
+              <button onClick={applyCustomShift} className="w-full py-2 bg-slate-900 text-white rounded-lg font-bold text-xs hover:bg-slate-800 transition">
                 Apply Shift ({format12Hour(customStart)} – {format12Hour(customEnd)})
               </button>
             </div>

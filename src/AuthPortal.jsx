@@ -158,22 +158,29 @@ export default function AuthPortal({ onAuthenticated }) {
         id: `${venueId}_config`,
         venue_id: venueId,
         presets_by_day: {
-          default: [
-            { label: 'Set OFF', isOff: true },
-            { label: 'Paid Holiday (Accrual)', isPaidHoliday: true },
-            { label: '12pm – 8pm (Prep)', start: '12:00', end: '20:00', categoryId: 'PREP' },
-            { label: '4pm – 1am (Close)', start: '16:00', end: '01:00', categoryId: 'CLOSING' }
-          ]
+          default: [],
+          mon: [],
+          tue: [],
+          wed: [],
+          thu: [],
+          fri: [],
+          sat: [],
+          sun: []
         },
-        standard_staff_count: { mon: 1, tue: 1, wed: 2, thu: 3, fri: 3, sat: 4, sun: 2 },
-        standard_daily_hours: { mon: 8, tue: 8, wed: 16, thu: 24, fri: 27, sat: 32, sun: 16 },
+        shift_categories: [],
+        shift_display_mode: 'TIME',
+        standard_staff_count: { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 },
+        standard_daily_hours: { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 },
         labour_ceiling_pct: 30.0,
         break_rules: {
           paid: false,
-          tiers: [
-            { minHours: 6, breakMinutes: 20 },
-            { minHours: 12.01, breakMinutes: 45 }
-          ]
+          tiers: []
+        },
+        holiday_rules: {
+          maxPerDay: 2,
+          allowConsecutiveWeekends: false,
+          leadTimeShortDays: 7,
+          leadTimeLongDays: 14
         }
       });
 

@@ -7,7 +7,6 @@ html, body, #root {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Prevent iPhone Safari auto-zoom when tapping inputs/selects on mobile only */
 @media screen and (max-width: 767px) {
   input,
   select,
@@ -21,3 +20,4 @@ body {
   touch-action: manipulation;
   overscroll-behavior-x: none;
 }
+

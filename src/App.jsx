@@ -385,7 +385,6 @@ export default function App() {
   const [activeMode, setActiveMode] = useState('PROJECTED');
   const [compactView, setCompactView] = useState(false);
 
-  // Mobile Portrait Minimal ('MINIMAL') vs Full Week ('WEEK') view on < 768px screens
   const [mobileViewMode, setMobileViewMode] = useState('MINIMAL');
   const [mobileSelectedDay, setMobileSelectedDay] = useState('mon');
 
@@ -2116,283 +2115,394 @@ export default function App() {
   const activeMobileDayObj =
     currentViewWeek.daysArray.find((d) => d.key === mobileSelectedDay) || currentViewWeek.daysArray[0];
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-800 p-2 sm:p-4 select-none font-sans text-xs sm:text-sm">
-      {/* STICKY TOP HEADER */}
-      <div className="max-w-[1400px] mx-auto sticky top-2 z-30 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200/80 p-2.5 mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3 relative">
-          <div>
-            <div className="flex flex-wrap items-center gap-2 font-bold text-slate-900 text-sm">
-              <span>{activeVenue.venue_name}</span>
+  const pendingHolidayCount = holidayRequests.filter(r => r.status === 'pending').length;
 
-              <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-extrabold">
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-800 p-1.5 sm:p-4 select-none font-sans text-xs sm:text-sm">
+      {/* STICKY TOP HEADER */}
+      <div className="max-w-[1400px] mx-auto sticky top-1 sm:top-2 z-30 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200/80 p-2 sm:p-2.5 mb-2 sm:mb-2.5 relative">
+        
+        {/* --- MOBILE COMPACT HEADER (< 768px ONLY) --- */}
+        <div className="flex md:hidden flex-col gap-1.5">
+          {/* Line 1: Venue Name, Mode Pill, Week Picker & Icon Actions on One Line */}
+          <div className="flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="font-black text-slate-900 text-xs truncate max-w-[78px]">
+                {activeVenue.venue_name}
+              </span>
+
+              <div className="flex items-center bg-slate-100 p-0.5 rounded-md text-[9px] font-extrabold">
                 <button
                   onClick={() => handleSwitchMode('PROJECTED')}
-                  className={`px-2 py-0.5 rounded-md transition ${
-                    activeMode === 'PROJECTED'
-                      ? 'bg-purple-600 text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-900'
+                  className={`px-1.5 py-0.5 rounded transition ${
+                    activeMode === 'PROJECTED' ? 'bg-purple-600 text-white' : 'text-slate-500'
                   }`}
                 >
-                  PROJECTED
+                  PROJ
                 </button>
                 <button
                   onClick={() => handleSwitchMode('ACTUAL')}
-                  className={`px-2 py-0.5 rounded-md transition ${
-                    activeMode === 'ACTUAL'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-900'
+                  className={`px-1.5 py-0.5 rounded transition ${
+                    activeMode === 'ACTUAL' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                   }`}
                 >
-                  ACTUAL
+                  ACT
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded-lg text-xs font-bold text-slate-700">
-                <button onClick={() => navigateWeek(-1)} className="hover:text-slate-900" title="Previous week">
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPickerMonthDate(activeDate);
-                    setShowWeekCalendar(!showWeekCalendar);
-                  }}
-                  className="hover:text-purple-700 flex items-center gap-1 px-0.5"
-                  title="Open calendar to jump to a week"
-                >
-                  <CalendarIcon className="w-3 h-3 text-purple-600" />
-                  <span>{currentViewWeek.weekId}</span>
-                </button>
-                <button onClick={() => navigateWeek(1)} className="hover:text-slate-900" title="Next week">
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {isPublished && (
-                <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                  <Lock className="w-3 h-3 text-emerald-600" /> Published
-                </span>
-              )}
-
-              {syncStatus === 'synced' && (
-                <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60">
-                  <CloudCheck className="w-3 h-3" /> Saved
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerMonthDate(activeDate);
+                  setShowWeekCalendar(!showWeekCalendar);
+                }}
+                className="bg-slate-100 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold text-slate-700 flex items-center gap-0.5"
+              >
+                <CalendarIcon className="w-2.5 h-2.5 text-purple-600" />
+                <span>{currentViewWeek.weekId.replace(/^\d{4}-/, '')}</span>
+              </button>
             </div>
 
-            <div className="text-[11px] text-slate-500 font-medium flex flex-wrap items-center gap-x-2">
-              <span>Gross: <strong className="text-slate-900">£{calculations.totalWeeklyGrossSales.toFixed(2)}</strong></span>
-              <span>•</span>
-              <span>Net: <strong className="text-slate-900">£{calculations.totalWeeklyNetSales.toFixed(2)}</strong></span>
-              <span>•</span>
-              <span>Base Pay: <strong className="text-slate-700">£{calculations.totalGrossWage.toFixed(2)} ({calculations.rawWagePct.toFixed(1)}%)</strong></span>
-              <span>•</span>
-              <span>Loaded Labour: <strong className="text-slate-900">£{calculations.totalEmployerCost.toFixed(2)} ({calculations.overallLabourPct.toFixed(1)}%)</strong></span>
+            {/* Single-Line Compact Icon Controls: Availability(Clock), Holiday, Lock, Settings(Cog), PDF, Logout */}
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => setShowAvailabilityOverlay(!showAvailabilityOverlay)}
+                className={`p-1.5 rounded-lg border transition ${
+                  showAvailabilityOverlay
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-white border-slate-200 text-slate-500'
+                }`}
+                title="Availability"
+              >
+                <Clock className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={() => setShowGmPortal(true)}
+                className="px-2 py-1 rounded-lg font-bold text-[10px] bg-purple-50 text-purple-900 border border-purple-200 flex items-center gap-1"
+              >
+                <span>Holiday</span>
+                {pendingHolidayCount > 0 && (
+                  <span className="w-3.5 h-3.5 rounded-full bg-purple-600 text-white text-[8px] flex items-center justify-center font-black">
+                    {pendingHolidayCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setShowDateLocker(true)}
+                className="p-1.5 rounded-lg bg-slate-50 text-slate-700 border border-slate-200"
+                title="Lock Dates"
+              >
+                <CalendarX2 className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={() => setShowSettings(true)}
+                className="p-1.5 rounded-lg bg-slate-900 text-white"
+                title="Settings"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={() => setShowPdfModal(true)}
+                className="p-1.5 rounded-lg bg-white text-slate-700 border border-slate-200"
+                title="Save PDF"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={handleVenueLogout}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-500"
+                title="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          {showWeekCalendar && (
-            <div className="absolute left-0 top-12 w-72 bg-white rounded-2xl shadow-2xl border border-slate-200 p-3.5 z-50 text-xs">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
-                <span className="font-extrabold text-slate-900">
-                  {MONTH_NAMES[pickerMonthDate.getMonth()]} {pickerMonthDate.getFullYear()}
-                </span>
-                <div className="flex items-center gap-1">
+          {/* Line 2: Compact Financials + Day / Full-Week Switcher */}
+          <div className="flex items-center justify-between text-[10px] text-slate-500 font-semibold pt-1 border-t border-slate-100">
+            <div className="flex items-center gap-1.5 truncate">
+              <span>Net: <strong className="text-slate-900">£{calculations.totalWeeklyNetSales.toFixed(0)}</strong></span>
+              <span>•</span>
+              <span>
+                Labour: <strong className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
+                  {calculations.overallLabourPct.toFixed(1)}%
+                </strong>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-md text-[9px] font-extrabold shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileViewMode('MINIMAL')}
+                className={`px-1.5 py-0.5 rounded transition flex items-center gap-0.5 ${
+                  mobileViewMode === 'MINIMAL' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                }`}
+              >
+                <Smartphone className="w-2.5 h-2.5" />
+                <span>Day</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileViewMode('WEEK')}
+                className={`px-1.5 py-0.5 rounded transition flex items-center gap-0.5 ${
+                  mobileViewMode === 'WEEK' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                }`}
+              >
+                <Columns3 className="w-2.5 h-2.5" />
+                <span>Week</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* --- DESKTOP HEADER (UNCHANGED ON md+ SCREENS) --- */}
+        <div className="hidden md:flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 font-bold text-slate-900 text-sm">
+                <span>{activeVenue.venue_name}</span>
+
+                <div className="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg text-[10px] font-extrabold">
                   <button
-                    type="button"
-                    onClick={() => setPickerMonthDate(new Date(pickerMonthDate.getFullYear(), pickerMonthDate.getMonth() - 1, 1))}
-                    className="p-1 rounded-lg hover:bg-slate-100 text-slate-600"
+                    onClick={() => handleSwitchMode('PROJECTED')}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      activeMode === 'PROJECTED'
+                        ? 'bg-purple-600 text-white shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
                   >
+                    PROJECTED
+                  </button>
+                  <button
+                    onClick={() => handleSwitchMode('ACTUAL')}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      activeMode === 'ACTUAL'
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    ACTUAL
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded-lg text-xs font-bold text-slate-700">
+                  <button onClick={() => navigateWeek(-1)} className="hover:text-slate-900" title="Previous week">
                     <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPickerMonthDate(new Date(pickerMonthDate.getFullYear(), pickerMonthDate.getMonth() + 1, 1))}
-                    className="p-1 rounded-lg hover:bg-slate-100 text-slate-600"
+                    onClick={() => {
+                      setPickerMonthDate(activeDate);
+                      setShowWeekCalendar(!showWeekCalendar);
+                    }}
+                    className="hover:text-purple-700 flex items-center gap-1 px-0.5"
+                    title="Open calendar to jump to a week"
                   >
+                    <CalendarIcon className="w-3 h-3 text-purple-600" />
+                    <span>{currentViewWeek.weekId}</span>
+                  </button>
+                  <button onClick={() => navigateWeek(1)} className="hover:text-slate-900" title="Next week">
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowWeekCalendar(false)}
-                    className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
                 </div>
+
+                {isPublished && (
+                  <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                    <Lock className="w-3 h-3 text-emerald-600" /> Published
+                  </span>
+                )}
+
+                {syncStatus === 'synced' && (
+                  <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60">
+                    <CloudCheck className="w-3 h-3" /> Saved
+                  </span>
+                )}
               </div>
 
-              <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400 mb-1">
-                {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
-                  <div key={i}>{d}</div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-7 gap-1 text-center">
-                {weekPickerDays.map((cell, idx) => {
-                  if (!cell.isCurrentMonth) {
-                    return <div key={idx} className="h-7" />;
-                  }
-                  const isSameWeek = cell.weekId === currentViewWeek.weekId;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setActiveDate(cell.dateObj);
-                        setShowWeekCalendar(false);
-                      }}
-                      title={`Jump to ${cell.weekId}`}
-                      className={`h-7 rounded-lg text-[11px] font-bold transition ${
-                        isSameWeek
-                          ? 'bg-purple-600 text-white shadow-2xs'
-                          : 'hover:bg-purple-50 text-slate-700'
-                      }`}
-                    >
-                      {cell.dayNumber}
-                    </button>
-                  );
-                })}
+              <div className="text-[11px] text-slate-500 font-medium flex flex-wrap items-center gap-x-2">
+                <span>Gross: <strong className="text-slate-900">£{calculations.totalWeeklyGrossSales.toFixed(2)}</strong></span>
+                <span>•</span>
+                <span>Net: <strong className="text-slate-900">£{calculations.totalWeeklyNetSales.toFixed(2)}</strong></span>
+                <span>•</span>
+                <span>Base Pay: <strong className="text-slate-700">£{calculations.totalGrossWage.toFixed(2)} ({calculations.rawWagePct.toFixed(1)}%)</strong></span>
+                <span>•</span>
+                <span>Loaded Labour: <strong className="text-slate-900">£{calculations.totalEmployerCost.toFixed(2)} ({calculations.overallLabourPct.toFixed(1)}%)</strong></span>
               </div>
             </div>
-          )}
-        </div>
+          </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            onClick={() => setShowAvailabilityOverlay(!showAvailabilityOverlay)}
-            className={`px-2 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1 border ${
-              showAvailabilityOverlay 
-                ? 'bg-rose-50 border-rose-200 text-rose-800' 
-                : 'bg-white border-slate-200 text-slate-600'
-            }`}
-            title="Toggle Availability Overlay"
-          >
-            {showAvailabilityOverlay ? <Eye className="w-3.5 h-3.5 text-rose-600" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
-            <span>Availability</span>
-          </button>
-
-          <button
-            onClick={() => setShowSettings(true)}
-            className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-slate-900 text-white hover:bg-slate-800 transition flex items-center gap-1.5 shadow-2xs"
-            title="Open Preferences Sidebar"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
-
-          <button
-            onClick={() => setShowGmPortal(true)}
-            className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100 transition flex items-center gap-1.5 shadow-2xs"
-            title="Open Holiday Approval Desk"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-            <span>Holiday Desk</span>
-            {holidayRequests.filter(r => r.status === 'pending').length > 0 && (
-              <span className="w-4 h-4 rounded-full bg-purple-600 text-white text-[9px] flex items-center justify-center font-black">
-                {holidayRequests.filter(r => r.status === 'pending').length}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setShowDateLocker(true)}
-            className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition flex items-center gap-1.5"
-            title="Lock Custom Dates from Holidays"
-          >
-            <CalendarX2 className="w-3.5 h-3.5 text-slate-600" />
-            <span>Lock Dates</span>
-          </button>
-
-          {!isPublished && (
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
-              onClick={clearEntireWeek}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
-              title="Clear all shifts"
+              onClick={() => setShowAvailabilityOverlay(!showAvailabilityOverlay)}
+              className={`px-2 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1 border ${
+                showAvailabilityOverlay 
+                  ? 'bg-rose-50 border-rose-200 text-rose-800' 
+                  : 'bg-white border-slate-200 text-slate-600'
+              }`}
+              title="Toggle Availability Overlay"
             >
-              <Trash2 className="w-4 h-4" />
+              {showAvailabilityOverlay ? <Eye className="w-3.5 h-3.5 text-rose-600" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
+              <span>Availability</span>
             </button>
-          )}
 
-          <button
-            onClick={togglePublishedStatus}
-            className={`px-2.5 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1 border ${
-              isPublished 
-                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700' 
-                : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-            }`}
-          >
-            {isPublished ? (
-              <>
-                <Unlock className="w-3.5 h-3.5" />
-                <span>Reopen Draft</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-3.5 h-3.5 text-amber-700" />
-                <span>Publish & Lock</span>
-              </>
+            <button
+              onClick={() => setShowSettings(true)}
+              className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-slate-900 text-white hover:bg-slate-800 transition flex items-center gap-1.5 shadow-2xs"
+              title="Open Preferences Sidebar"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Settings</span>
+            </button>
+
+            <button
+              onClick={() => setShowGmPortal(true)}
+              className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100 transition flex items-center gap-1.5 shadow-2xs"
+              title="Open Holiday Approval Desk"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
+              <span>Holiday Desk</span>
+              {pendingHolidayCount > 0 && (
+                <span className="w-4 h-4 rounded-full bg-purple-600 text-white text-[9px] flex items-center justify-center font-black">
+                  {pendingHolidayCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => setShowDateLocker(true)}
+              className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition flex items-center gap-1.5"
+              title="Lock Custom Dates from Holidays"
+            >
+              <CalendarX2 className="w-3.5 h-3.5 text-slate-600" />
+              <span>Lock Dates</span>
+            </button>
+
+            {!isPublished && (
+              <button
+                onClick={clearEntireWeek}
+                className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                title="Clear all shifts"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             )}
-          </button>
 
-          <button
-            onClick={() => setShowPdfModal(true)}
-            className="px-2.5 py-1.5 rounded-lg font-semibold text-xs bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition flex items-center gap-1 shadow-sm active:scale-95"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Save PDF</span>
-          </button>
+            <button
+              onClick={togglePublishedStatus}
+              className={`px-2.5 py-1.5 rounded-lg font-bold text-xs transition flex items-center gap-1 border ${
+                isPublished 
+                  ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700' 
+                  : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              {isPublished ? (
+                <>
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>Reopen Draft</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Publish & Lock</span>
+                </>
+              )}
+            </button>
 
-          <button
-            onClick={handleVenueLogout}
-            className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition"
-            title="Sign out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
+            <button
+              onClick={() => setShowPdfModal(true)}
+              className="px-2.5 py-1.5 rounded-lg font-semibold text-xs bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 transition flex items-center gap-1 shadow-sm active:scale-95"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Save PDF</span>
+            </button>
+
+            <button
+              onClick={handleVenueLogout}
+              className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition"
+              title="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
+
+        {/* Shared Week Calendar Popover */}
+        {showWeekCalendar && (
+          <div className="absolute left-2 top-14 w-72 bg-white rounded-2xl shadow-2xl border border-slate-200 p-3.5 z-50 text-xs">
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
+              <span className="font-extrabold text-slate-900">
+                {MONTH_NAMES[pickerMonthDate.getMonth()]} {pickerMonthDate.getFullYear()}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPickerMonthDate(new Date(pickerMonthDate.getFullYear(), pickerMonthDate.getMonth() - 1, 1))}
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-600"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerMonthDate(new Date(pickerMonthDate.getFullYear(), pickerMonthDate.getMonth() + 1, 1))}
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-600"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowWeekCalendar(false)}
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400 mb-1">
+              {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+                <div key={i}>{d}</div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1 text-center">
+              {weekPickerDays.map((cell, idx) => {
+                if (!cell.isCurrentMonth) {
+                  return <div key={idx} className="h-7" />;
+                }
+                const isSameWeek = cell.weekId === currentViewWeek.weekId;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setActiveDate(cell.dateObj);
+                      setShowWeekCalendar(false);
+                    }}
+                    title={`Jump to ${cell.weekId}`}
+                    className={`h-7 rounded-lg text-[11px] font-bold transition ${
+                      isSameWeek
+                        ? 'bg-purple-600 text-white shadow-2xs'
+                        : 'hover:bg-purple-50 text-slate-700'
+                    }`}
+                  >
+                    {cell.dayNumber}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* --- IPHONE PORTRAIT MINIMAL VIEW (SHOWN ON < 768px WHEN IN MINIMAL MODE) --- */}
-      <div className="md:hidden max-w-[1400px] mx-auto space-y-2.5 mb-3">
-        <div className="bg-white rounded-xl border border-slate-200/80 p-2 flex items-center justify-between shadow-2xs">
-          <div className="flex items-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5 text-purple-600" />
-            <span className="text-[11px] font-extrabold text-slate-800">
-              {mobileViewMode === 'MINIMAL' ? 'Portrait Minimal' : 'Full Week'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[10px] font-extrabold">
-            <button
-              type="button"
-              onClick={() => setMobileViewMode('MINIMAL')}
-              className={`px-2 py-1 rounded-md transition flex items-center gap-1 ${
-                mobileViewMode === 'MINIMAL' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              <Smartphone className="w-3 h-3" />
-              <span>Day</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileViewMode('WEEK')}
-              className={`px-2 py-1 rounded-md transition flex items-center gap-1 ${
-                mobileViewMode === 'WEEK' ? 'bg-slate-900 text-white' : 'text-slate-600'
-              }`}
-            >
-              <Columns3 className="w-3 h-3" />
-              <span>Full Week</span>
-            </button>
-          </div>
-        </div>
-
-        {mobileViewMode === 'MINIMAL' && (
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs space-y-3">
-            {/* Day Selector Strip */}
+      {/* --- IPHONE PORTRAIT MINIMAL VIEW (< 768px ONLY) --- */}
+      {mobileViewMode === 'MINIMAL' && (
+        <div className="md:hidden max-w-[1400px] mx-auto space-y-2.5 mb-3">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-2.5 shadow-xs space-y-2.5">
             <div className="grid grid-cols-7 gap-1">
               {currentViewWeek.daysArray.map((d) => {
                 const selected = d.key === activeMobileDayObj.key;
@@ -2418,7 +2528,6 @@ export default function App() {
               })}
             </div>
 
-            {/* Selected Day Takings Quick Input */}
             <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
               <div>
                 <div className="text-[10px] font-bold uppercase text-slate-400">
@@ -2441,12 +2550,11 @@ export default function App() {
                     setGrossSales(updated);
                     persistChanges(staff, updated, draftStatus);
                   }}
-                  className="w-24 text-right border border-slate-200 rounded-lg px-2 py-1 text-xs font-extrabold bg-white text-slate-900"
+                  className="w-24 text-right border border-slate-200 rounded-lg px-2 py-1 font-extrabold bg-white text-slate-900"
                 />
               </div>
             </div>
 
-            {/* Minimal Staff Shift Cards for Selected Day */}
             {staff.length === 0 ? (
               <button
                 type="button"
@@ -2526,10 +2634,10 @@ export default function App() {
               </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* --- FULL WEEK ROTA TABLE (ALWAYS ON DESKTOP md+, OR WHEN TOGGLED TO 'WEEK' ON MOBILE) --- */}
+      {/* --- FULL WEEK ROTA TABLE --- */}
       <div className={`space-y-3 ${mobileViewMode === 'MINIMAL' ? 'hidden md:block' : 'block'}`}>
         <div 
           className={`max-w-[1400px] mx-auto bg-white rounded-xl shadow-sm border border-slate-200/80 ${
@@ -2539,8 +2647,8 @@ export default function App() {
           <div className="overflow-x-auto md:overflow-x-clip">
             <table className="w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-slate-200/80 bg-slate-50/75">
-                  <th className="p-2 sm:p-2.5 w-36 min-w-[120px] text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky left-0 bg-slate-50/95 backdrop-blur z-20 rounded-tl-xl">
+                <tr className="border-b border-slate-200/80 bg-slate-50">
+                  <th className="p-2 sm:p-2.5 w-32 sm:w-36 min-w-[110px] sm:min-w-[120px] text-[11px] font-semibold text-slate-500 uppercase tracking-wider sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80 rounded-tl-xl">
                     Staff
                   </th>
                   {currentViewWeek.daysArray.map(day => {
@@ -2605,7 +2713,8 @@ export default function App() {
                     const stat = calculations.staffStats.find(s => s.id === member.id);
                     return (
                       <tr key={member.id} className="hover:bg-slate-50/40 transition">
-                        <td className={`${compactView ? 'px-2 py-1' : 'p-2 sm:p-2.5'} sticky left-0 bg-white/95 backdrop-blur z-10 border-r border-slate-200/80`}>
+                        {/* Sticky Staff Column: z-20 + solid bg-white so scrolling shift cards slide cleanly underneath */}
+                        <td className={`${compactView ? 'px-2 py-1' : 'p-2 sm:p-2.5'} sticky left-0 bg-white z-20 border-r border-slate-200/80 shadow-[2px_0_6px_rgba(15,23,42,0.03)]`}>
                           <div className="flex items-center justify-between gap-1">
                             <span className="font-bold text-slate-900 text-xs sm:text-sm tracking-tight truncate">{member.name}</span>
                             {stat?.isOverStandard && (
@@ -2679,7 +2788,8 @@ export default function App() {
                                 </>
                               )}
 
-                              <div className="relative z-10">
+                              {/* z-0 so shift cards never float over sticky z-20 Staff column */}
+                              <div className="relative z-0">
                                 {holiday ? (
                                   compactView ? (
                                     <div className={`h-7 rounded-md px-1.5 border border-l-[3px] flex items-center justify-between text-[10px] font-bold ${
@@ -2804,9 +2914,9 @@ export default function App() {
                 )}
               </tbody>
 
-              <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-200 bg-slate-50/95 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.06)] font-medium">
+              <tfoot className="sticky bottom-0 z-20 border-t-2 border-slate-200 bg-slate-50 backdrop-blur shadow-[0_-4px_12px_rgba(15,23,42,0.06)] font-medium">
                 <tr className="border-b border-slate-200/60">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50/95">
+                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
                     Daily Paid Hours
                   </td>
                   {currentViewWeek.daysArray.map(day => {
@@ -2833,7 +2943,7 @@ export default function App() {
                 </tr>
 
                 <tr className="border-b border-slate-200/60">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50/95">
+                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
                     <div className="flex items-center justify-between">
                       <span className="font-extrabold text-slate-900">Gross Takings (£)</span>
                       <span className="text-[8px] bg-slate-200 text-slate-700 px-1 rounded">Inc VAT</span>
@@ -2861,7 +2971,7 @@ export default function App() {
                 </tr>
 
                 <tr className="border-b border-slate-200/60 bg-purple-50/30">
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50/95">
+                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80">
                     <div className="flex items-center justify-between">
                       <span>Net Sales (£)</span>
                       <span className="text-[9px] text-slate-400 font-normal">/ 1.20</span>
@@ -2878,7 +2988,7 @@ export default function App() {
                 </tr>
 
                 <tr>
-                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50/95 rounded-bl-xl">
+                  <td className="p-2 sm:p-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 sticky left-0 bg-slate-50 z-30 border-r border-slate-200/80 rounded-bl-xl">
                     Daily Labour % (Loaded)
                   </td>
                   {currentViewWeek.daysArray.map((day, idx) => {
@@ -3243,7 +3353,7 @@ export default function App() {
                       <span>Add Staff or Cover Worker</span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 mb-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2.5">
                       <div>
                         <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
                         <input
@@ -3968,7 +4078,7 @@ export default function App() {
             </div>
 
             <form onSubmit={handleSaveEditStaff} className="space-y-3 text-xs">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
                   <input
@@ -4170,7 +4280,7 @@ export default function App() {
 
               {gmPortalTab === 'QUEUE' && (
                 <div>
-                  <div className="flex items-center justify-between mb-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3 text-xs">
                     <div className="flex items-center gap-1 font-bold">
                       {['ALL', 'PENDING', 'APPROVED'].map(f => (
                         <button
@@ -4321,7 +4431,7 @@ export default function App() {
             </div>
 
             <form onSubmit={addLockedDate} className="space-y-3 mb-4">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Date</label>
                   <input

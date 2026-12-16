@@ -30,10 +30,21 @@ const DEFAULT_HOLIDAY_RULES = {
   leadTimeLongDays: 14
 };
 
+function toLocalISODate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalDate(isoStr) {
+  const [y, m, d] = isoStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
 function formatFriendlyDate(dateStr, includeDayName = true) {
   if (!dateStr) return '';
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dateObj = new Date(y, m - 1, d);
+  const dateObj = parseLocalDate(dateStr);
   const dayName = dateObj.toLocaleDateString('en-GB', { weekday: 'long' });
   const monthName = dateObj.toLocaleDateString('en-GB', { month: 'long' });
   const day = dateObj.getDate();
@@ -54,8 +65,8 @@ function formatRange(startStr, endStr) {
 }
 
 function getISOWeekId(dateObj) {
-  const target = new Date(dateObj.valueOf());
-  const dayNr = (dateObj.getDay() + 6) % 7;
+  const target = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  const dayNr = (target.getDay() + 6) % 7;
   target.setDate(target.getDate() - dayNr + 3);
   const firstThursday = target.valueOf();
   target.setMonth(0, 1);
@@ -83,7 +94,6 @@ export default function HolidayPortal() {
     return saved ? JSON.parse(saved) : null;
   });
 
-  // PIN prompt after selecting name
   const [pendingStaffCandidate, setPendingStaffCandidate] = useState(null);
   const [pinEntry, setPinEntry] = useState('');
   const [pinError, setPinError] = useState('');
@@ -145,51 +155,26 @@ export default function HolidayPortal() {
     if (!supabase || !venueInfo) return;
     setLoadingRequests(true);
     try {
-      const vId = venueInfo.id;
+      const { data, error } = await supabase.rpc('get_holiday_portal_data', {
+        p_venue_id: venueInfo.id
+      });
 
-      const { data: dbStaff } = await supabase
-        .from('venue_staff')
-        .select('id, name, is_cover_only, is_active')
-        .eq('venue_id', vId)
-        .eq('is_active', true)
-        .eq('is_cover_only', false)
-        .order('display_order', { ascending: true });
+      if (!error && data) {
+        const activeCoreStaff = data.staff || [];
+        setStaffMembers(activeCoreStaff);
+        const activeIds = new Set(activeCoreStaff.map(s => s.id.toLowerCase()));
 
-      const activeCoreStaff = dbStaff || [];
-      setStaffMembers(activeCoreStaff);
-      const activeIds = new Set(activeCoreStaff.map(s => s.id.toLowerCase()));
+        if (activeStaff && !activeIds.has(activeStaff.id.toLowerCase())) {
+          sessionStorage.removeItem(userKey);
+          setActiveStaff(null);
+        }
 
-      if (activeStaff && !activeIds.has(activeStaff.id.toLowerCase())) {
-        sessionStorage.removeItem(userKey);
-        setActiveStaff(null);
+        setAllRequests((data.requests || []).filter(r => activeIds.has(r.staff_id.toLowerCase())));
+        setPublishedWeeks(data.published_weeks || []);
+        setLockedDates(data.locked_dates || []);
       }
-
-      const { data: reqs } = await supabase
-        .from('holiday_requests')
-        .select('*')
-        .eq('venue_id', vId)
-        .order('created_at', { ascending: true });
-
-      if (reqs) {
-        setAllRequests(reqs.filter(r => activeIds.has(r.staff_id.toLowerCase())));
-      }
-
-      const { data: rotas } = await supabase
-        .from('rotas')
-        .select('week_id, status')
-        .eq('venue_id', vId)
-        .eq('status', 'published');
-      if (rotas) {
-        setPublishedWeeks(rotas.map(r => r.week_id));
-      }
-
-      const { data: locks } = await supabase
-        .from('locked_dates')
-        .select('*')
-        .eq('venue_id', vId);
-      if (locks) setLockedDates(locks);
     } catch (err) {
-      console.error('Error fetching data:', err);
+      console.error('Error fetching portal data:', err);
     } finally {
       setLoadingRequests(false);
     }
@@ -198,19 +183,6 @@ export default function HolidayPortal() {
   useEffect(() => {
     if (!venueInfo) return;
     fetchAppData();
-
-    if (!supabase) return;
-    const channel = supabase
-      .channel(`realtime_holiday_portal_${venueInfo.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'holiday_requests' }, () => fetchAppData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'venue_staff' }, () => fetchAppData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rotas' }, () => fetchAppData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'locked_dates' }, () => fetchAppData())
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
   }, [venueInfo]);
 
   const handleVerifyStaffPin = async (e) => {
@@ -225,17 +197,20 @@ export default function HolidayPortal() {
 
     setVerifyingPin(true);
     try {
-      const { data: isValid } = await supabase.rpc('verify_specific_staff_pin', {
+      const { data: isValid, error } = await supabase.rpc('verify_specific_staff_pin', {
         p_venue_id: venueInfo.id,
         p_staff_id: pendingStaffCandidate.id,
         p_pin: cleanPin
       });
 
-      if (!isValid) {
+      if (error) {
+        setPinError(error.message || 'PIN locked. Try again later.');
+      } else if (!isValid) {
         setPinError('Incorrect 4-digit PIN.');
       } else {
-        setActiveStaff(pendingStaffCandidate);
-        sessionStorage.setItem(userKey, JSON.stringify(pendingStaffCandidate));
+        const authedObj = { ...pendingStaffCandidate, pin_code: cleanPin };
+        setActiveStaff(authedObj);
+        sessionStorage.setItem(userKey, JSON.stringify(authedObj));
         setPendingStaffCandidate(null);
         setPinEntry('');
         setSubmitSuccess(false);
@@ -260,8 +235,7 @@ export default function HolidayPortal() {
 
   const isDatePublished = (isoDateStr) => {
     if (!isoDateStr) return false;
-    const [y, m, d] = isoDateStr.split('-').map(Number);
-    const dateObj = new Date(y, m - 1, d);
+    const dateObj = parseLocalDate(isoDateStr);
     const weekId = getISOWeekId(dateObj);
     return publishedWeeks.includes(weekId);
   };
@@ -386,22 +360,22 @@ export default function HolidayPortal() {
   const calculatedDays = useMemo(() => {
     if (!startDate) return 0;
     if (!endDate) return 1;
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseLocalDate(startDate);
+    const end = parseLocalDate(endDate);
     const diff = end - start;
     if (diff < 0) return 0;
-    return Math.ceil(diff / (1000 * 60 * 60 * 24)) + 1;
+    return Math.round(diff / 86400000) + 1;
   }, [startDate, endDate]);
 
   const rangeDemandPeak = useMemo(() => {
     if (!startDate) return 0;
     const end = endDate || startDate;
     let maxDemand = 0;
-    const cur = new Date(startDate);
-    const stop = new Date(end);
+    const cur = parseLocalDate(startDate);
+    const stop = parseLocalDate(end);
 
     while (cur <= stop) {
-      const iso = cur.toISOString().split('T')[0];
+      const iso = toLocalISODate(cur);
       const count = getDemandForDate(iso);
       if (count > maxDemand) maxDemand = count;
       cur.setDate(cur.getDate() + 1);
@@ -414,8 +388,8 @@ export default function HolidayPortal() {
     if (!activeStaff) return false;
 
     let touchesWeekend = false;
-    const cur = new Date(candidateStart);
-    const stop = new Date(candidateEnd);
+    const cur = parseLocalDate(candidateStart);
+    const stop = parseLocalDate(candidateEnd);
 
     while (cur <= stop) {
       const dayOfWeek = cur.getDay();
@@ -428,15 +402,15 @@ export default function HolidayPortal() {
 
     if (!touchesWeekend) return false;
 
-    const diffDaysTotal = Math.ceil((stop - new Date(candidateStart)) / (1000 * 60 * 60 * 24)) + 1;
+    const diffDaysTotal = Math.round((stop - parseLocalDate(candidateStart)) / 86400000) + 1;
     if (diffDaysTotal >= 7) return false;
 
     const existingWeekendDates = [];
     allRequests
       .filter(r => r.staff_id === activeStaff.id && r.status !== 'rejected' && r.id !== ignoreReqId)
       .forEach(r => {
-        const rc = new Date(r.start_date);
-        const rstop = new Date(r.end_date);
+        const rc = parseLocalDate(r.start_date);
+        const rstop = parseLocalDate(r.end_date);
         while (rc <= rstop) {
           if (rc.getDay() === 5 || rc.getDay() === 6) {
             existingWeekendDates.push(new Date(rc));
@@ -445,11 +419,11 @@ export default function HolidayPortal() {
         }
       });
 
-    const testCur = new Date(candidateStart);
+    const testCur = parseLocalDate(candidateStart);
     while (testCur <= stop) {
       if (testCur.getDay() === 5 || testCur.getDay() === 6) {
         for (const existDate of existingWeekendDates) {
-          const diffDays = Math.abs(Math.round((testCur - existDate) / (1000 * 60 * 60 * 24)));
+          const diffDays = Math.abs(Math.round((testCur - existDate) / 86400000));
           if (diffDays >= 5 && diffDays <= 9) {
             return true;
           }
@@ -464,9 +438,8 @@ export default function HolidayPortal() {
   const validateLeadTime = (candidateStart, totalDaysCount) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const [y, m, d] = candidateStart.split('-').map(Number);
-    const reqStart = new Date(y, m - 1, d);
-    const daysNotice = Math.floor((reqStart - today) / (1000 * 60 * 60 * 24));
+    const reqStart = parseLocalDate(candidateStart);
+    const daysNotice = Math.round((reqStart - today) / 86400000);
 
     const requiredLead =
       totalDaysCount >= 6
@@ -498,10 +471,10 @@ export default function HolidayPortal() {
       return;
     }
 
-    let walk = new Date(startDate);
-    const stop = new Date(finalEnd);
+    let walk = parseLocalDate(startDate);
+    const stop = parseLocalDate(finalEnd);
     while (walk <= stop) {
-      const iso = walk.toISOString().split('T')[0];
+      const iso = toLocalISODate(walk);
       if (isMyExistingHolidayDate(iso)) {
         setFormError(`You already have an active request covering ${formatFriendlyDate(iso)}.`);
         return;
@@ -524,29 +497,17 @@ export default function HolidayPortal() {
 
     setIsSubmitting(true);
     try {
-      if (supabase) {
-        const { error } = await supabase.from('holiday_requests').insert({
-          venue_id: venueInfo.id,
-          staff_id: activeStaff.id,
-          staff_name: activeStaff.name,
-          start_date: startDate,
-          end_date: finalEnd,
-          total_days: calculatedDays,
-          notes: notes.trim() || null,
-          status: 'pending'
-        });
+      const { error } = await supabase.rpc('submit_staff_holiday_pin', {
+        p_venue_id: venueInfo.id,
+        p_staff_id: activeStaff.id,
+        p_pin: activeStaff.pin_code,
+        p_start_date: startDate,
+        p_end_date: finalEnd,
+        p_total_days: calculatedDays,
+        p_notes: notes.trim() || ''
+      });
 
-        if (error) throw error;
-
-        await supabase.from('holiday_activity_log').insert({
-          venue_id: venueInfo.id,
-          staff_id: activeStaff.id,
-          staff_name: activeStaff.name,
-          action: 'SUBMITTED',
-          details: `Requested holiday for ${formatRange(startDate, finalEnd)} (${calculatedDays}d)`,
-          target_date: startDate
-        });
-      }
+      if (error) throw error;
 
       setSubmitSuccess(true);
       setStartDate('');
@@ -556,7 +517,7 @@ export default function HolidayPortal() {
       fetchAppData();
     } catch (err) {
       console.error('Submission failed:', err);
-      setFormError('Failed to send request. Check your connection.');
+      setFormError(err.message || 'Failed to send request. Check your connection.');
     } finally {
       setIsSubmitting(false);
     }
@@ -568,17 +529,12 @@ export default function HolidayPortal() {
     }
 
     try {
-      if (supabase && venueInfo) {
-        await supabase.from('holiday_requests').delete().eq('id', req.id);
-        await supabase.from('holiday_activity_log').insert({
-          venue_id: venueInfo.id,
-          staff_id: activeStaff.id,
-          staff_name: activeStaff.name,
-          action: 'DELETED',
-          details: `Cancelled holiday request for ${formatRange(req.start_date, req.end_date)}`,
-          target_date: req.start_date
-        });
-      }
+      await supabase.rpc('delete_staff_holiday_pin', {
+        p_venue_id: venueInfo.id,
+        p_staff_id: activeStaff.id,
+        p_pin: activeStaff.pin_code,
+        p_req_id: req.id
+      });
       fetchAppData();
     } catch (err) {
       console.error('Delete failed:', err);
@@ -596,9 +552,9 @@ export default function HolidayPortal() {
     e.preventDefault();
     if (!editingRequest || !supabase || !venueInfo) return;
 
-    const start = new Date(editStartDate);
-    const end = new Date(editEndDate);
-    const daysCount = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) + 1;
+    const start = parseLocalDate(editStartDate);
+    const end = parseLocalDate(editEndDate);
+    const daysCount = Math.round((end - start) / 86400000) + 1;
     if (daysCount <= 0) {
       alert('Return date must be on or after start date.');
       return;
@@ -610,9 +566,9 @@ export default function HolidayPortal() {
       return;
     }
 
-    let walk = new Date(editStartDate);
+    let walk = parseLocalDate(editStartDate);
     while (walk <= end) {
-      const iso = walk.toISOString().split('T')[0];
+      const iso = toLocalISODate(walk);
       if (isMyExistingHolidayDate(iso, editingRequest.id)) {
         alert(`You already have another request covering ${formatFriendlyDate(iso)}.`);
         return;
@@ -627,29 +583,22 @@ export default function HolidayPortal() {
 
     setIsSavingEdit(true);
     try {
-      const { error } = await supabase.from('holiday_requests').update({
-        start_date: editStartDate,
-        end_date: editEndDate,
-        total_days: daysCount,
-        notes: editNotes.trim() || null,
-        status: 'pending'
-      }).eq('id', editingRequest.id);
+      const { error } = await supabase.rpc('update_staff_holiday_pin', {
+        p_venue_id: venueInfo.id,
+        p_staff_id: activeStaff.id,
+        p_pin: activeStaff.pin_code,
+        p_req_id: editingRequest.id,
+        p_start_date: editStartDate,
+        p_end_date: editEndDate,
+        p_total_days: daysCount,
+        p_notes: editNotes.trim() || ''
+      });
 
-      if (!error) {
-        await supabase.from('holiday_activity_log').insert({
-          venue_id: venueInfo.id,
-          staff_id: activeStaff.id,
-          staff_name: activeStaff.name,
-          action: 'EDITED',
-          details: `Updated request to ${formatRange(editStartDate, editEndDate)} (${daysCount}d)`,
-          target_date: editStartDate
-        });
-      }
-
+      if (error) throw error;
       setEditingRequest(null);
       fetchAppData();
     } catch (err) {
-      console.error('Edit error:', err);
+      alert(err.message || 'Could not update request.');
     } finally {
       setIsSavingEdit(false);
     }
@@ -864,7 +813,6 @@ export default function HolidayPortal() {
                 </div>
               </div>
 
-              {/* Amber always starts at 1 person; Red is driven by venue maxPerDay */}
               <div className="flex items-center justify-between py-1 px-1.5 bg-slate-50 rounded-lg mb-2 text-[10px] text-slate-500 font-medium border border-slate-100">
                 <div className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-slate-300"></span>
@@ -1065,7 +1013,6 @@ export default function HolidayPortal() {
         </div>
       )}
 
-      {/* --- EDIT MODAL --- */}
       {editingRequest && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-sm p-5">

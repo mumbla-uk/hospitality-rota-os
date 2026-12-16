@@ -39,17 +39,45 @@ import {
   Smartphone,
   Columns3,
   FileSpreadsheet,
-  Ban
+  Ban,
+  AlertTriangle,
+  Sparkles,
+  Save,
+  KeyRound
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { supabase } from './supabase';
 import AuthPortal from './AuthPortal';
+import RotaAiAssistant, { isShiftWithinAvailability } from './RotaAiAssistant';
 
 const WORKSPACE_DEFAULT_ON_COST = 28.4;
-const UK_ER_NI_RATE = 0.15;
-const UK_ER_NI_WEEKLY_THRESHOLD = 96.0;
-const UK_PENSION_RATE = 0.03;
-const UK_HOLIDAY_ACCRUAL_RATE = 0.1207;
+
+const DEFAULT_PAYROLL_RATES = {
+  nlwRate: 12.21,
+  erNiRate: 15.0,
+  erNiWeeklyThreshold: 96.0,
+  pensionRate: 3.0,
+  holidayAccrualRate: 12.07
+};
+
+const DEFAULT_SHIFT_RULES = {
+  maxShiftsPerWeek: 5,
+  maxConsecutiveDays: 6,
+  preferConsecutiveDaysOff: true,
+  minShiftHours: 4,
+  maxShiftHours: 12,
+  minRestHours: 11,
+  enforceOpeningBounds: false,
+  openingHours: {
+    mon: { open: '10:00', close: '00:00' },
+    tue: { open: '10:00', close: '00:00' },
+    wed: { open: '10:00', close: '00:00' },
+    thu: { open: '10:00', close: '01:00' },
+    fri: { open: '10:00', close: '02:00' },
+    sat: { open: '10:00', close: '02:00' },
+    sun: { open: '11:00', close: '00:00' }
+  }
+};
 
 const ON_COST_PRESETS = [
   { id: 'DEFAULT', label: 'Role Default (Auto NI, Pension & Holiday)', pct: null, isDefault: true },
@@ -79,6 +107,108 @@ const BLANK_PRESETS_BY_DAY = {
   sat: [],
   sun: []
 };
+
+const DEFAULT_WEEK_AVAILABILITY = {
+  mon: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  tue: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  wed: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  thu: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  fri: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  sat: { type: 'ALL_DAY', start: '12:00', end: '01:00' },
+  sun: { type: 'ALL_DAY', start: '12:00', end: '01:00' }
+};
+
+function normalizeDayAvailability(rawVal) {
+  if (!rawVal || rawVal === 'FULL') {
+    return { type: 'ALL_DAY', start: '12:00', end: '01:00' };
+  }
+  if (rawVal === 'NONE') {
+    return { type: 'OFF', start: '12:00', end: '01:00' };
+  }
+  if (rawVal === 'AM') {
+    return { type: 'WINDOW', start: '08:00', end: '16:00' };
+  }
+  if (rawVal === 'PM') {
+    return { type: 'WINDOW', start: '16:00', end: '02:00' };
+  }
+  if (typeof rawVal === 'object' && rawVal.type) {
+    return {
+      type: rawVal.type,
+      start: rawVal.start || '12:00',
+      end: rawVal.end || '01:00'
+    };
+  }
+  return { type: 'ALL_DAY', start: '12:00', end: '01:00' };
+}
+
+function normalizeWeekAvailability(availObj) {
+  const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  const out = {};
+  days.forEach((d) => {
+    out[d] = normalizeDayAvailability(availObj?.[d]);
+  });
+  return out;
+}
+
+function timeToMins(timeStr) {
+  if (!timeStr) return null;
+  const [h, m] = timeStr.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  return h * 60 + m;
+}
+
+function getAvailabilityOverlayVisual(dayAvail) {
+  if (!dayAvail || dayAvail.type === 'ALL_DAY') {
+    return { overlay: 'NONE' };
+  }
+  if (dayAvail.type === 'OFF') {
+    return { overlay: 'FULL_OFF' };
+  }
+  if (dayAvail.type === 'WINDOW' && dayAvail.start && dayAvail.end) {
+    const sMins = timeToMins(dayAvail.start);
+    let eMins = timeToMins(dayAvail.end);
+    if (sMins !== null && eMins !== null) {
+      if (eMins <= sMins) eMins += 24 * 60;
+      if (sMins >= 13 * 60) {
+        return { overlay: 'AM_UNAVAILABLE' };
+      }
+      if (eMins <= 17 * 60) {
+        return { overlay: 'PM_UNAVAILABLE' };
+      }
+    }
+  }
+  return { overlay: 'NONE' };
+}
+
+function getShiftAvailabilityWarning(member, dayKey, shiftData) {
+  if (!member || !shiftData || isNonWorkedMarker(shiftData) || !shiftData.start || !shiftData.end) {
+    return null;
+  }
+  const dayAvail = normalizeDayAvailability(member.availability?.[dayKey]);
+  const dayLabel = dayKey.toUpperCase();
+
+  if (dayAvail.type === 'OFF') {
+    return `${member.name} is marked as OFF on ${dayLabel}. Assign this shift anyway?`;
+  }
+
+  if (dayAvail.type === 'WINDOW' && dayAvail.start && dayAvail.end) {
+    const sMins = timeToMins(shiftData.start);
+    let eMins = timeToMins(shiftData.end);
+    const wStart = timeToMins(dayAvail.start);
+    let wEnd = timeToMins(dayAvail.end);
+
+    if (sMins !== null && eMins !== null && wStart !== null && wEnd !== null) {
+      if (eMins <= sMins) eMins += 24 * 60;
+      if (wEnd <= wStart) wEnd += 24 * 60;
+
+      if (sMins < wStart || eMins > wEnd) {
+        return `${member.name}'s ${dayLabel} availability is ${format12Hour(dayAvail.start)} – ${format12Hour(dayAvail.end)}, which contradicts ${format12Hour(shiftData.start)} – ${format12Hour(shiftData.end)}. Assign anyway?`;
+      }
+    }
+  }
+
+  return null;
+}
 
 const BLANK_BENCHMARKS = {
   hours: { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 },
@@ -116,6 +246,18 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
+function toLocalISODate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalDate(isoStr) {
+  const [y, m, d] = isoStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
 function timeTo24h(hour12, minuteStr, period) {
   let h = Number(hour12) % 12;
   if (period === 'PM') h += 12;
@@ -138,8 +280,7 @@ function parse24hToParts(timeStr) {
 
 function formatFriendlyDate(dateStr, includeDayName = true) {
   if (!dateStr) return '';
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dateObj = new Date(y, m - 1, d);
+  const dateObj = parseLocalDate(dateStr);
   const dayName = dateObj.toLocaleDateString('en-GB', { weekday: 'long' });
   const monthName = dateObj.toLocaleDateString('en-GB', { month: 'long' });
   const day = dateObj.getDate();
@@ -158,8 +299,8 @@ function formatRange(startStr, endStr) {
 }
 
 function getISOWeekDetails(dateObj) {
-  const target = new Date(dateObj.valueOf());
-  const dayNr = (dateObj.getDay() + 6) % 7;
+  const target = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  const dayNr = (target.getDay() + 6) % 7;
   target.setDate(target.getDate() - dayNr + 3);
   const firstThursday = target.valueOf();
   target.setMonth(0, 1);
@@ -167,21 +308,19 @@ function getISOWeekDetails(dateObj) {
   const weekNum = 1 + Math.ceil((firstThursday - target) / 604800000);
   const year = new Date(firstThursday).getFullYear();
 
-  const monDate = new Date(dateObj);
+  const monDate = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
   const day = monDate.getDay();
   const diff = monDate.getDate() - day + (day === 0 ? -6 : 1);
   monDate.setDate(diff);
 
   const daysArray = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((key, index) => {
-    const d = new Date(monDate);
-    d.setDate(monDate.getDate() + index);
-    const dateFormatted = d.toISOString().split('T')[0];
+    const d = new Date(monDate.getFullYear(), monDate.getMonth(), monDate.getDate() + index);
     return {
       key,
       label: key.toUpperCase(),
       date: String(d.getDate()).padStart(2, '0'),
       month: d.toLocaleString('en-GB', { month: 'short' }),
-      isoDate: dateFormatted,
+      isoDate: toLocalISODate(d),
       fullDate: d
     };
   });
@@ -231,10 +370,27 @@ const getPresetIdFromPct = (pct) => {
   return match ? match.id : 'CUSTOM';
 };
 
-function computeMemberPayroll(member, workedHours) {
+function computeMemberPayroll(member, workedHours, payrollRates = DEFAULT_PAYROLL_RATES) {
+  const erNiRate = (Number(payrollRates.erNiRate) || 15.0) / 100;
+  const erNiThreshold = Number(payrollRates.erNiWeeklyThreshold) || 96.0;
+  const pensionRate = (Number(payrollRates.pensionRate) || 3.0) / 100;
+  const holidayAccrualRate = (Number(payrollRates.holidayAccrualRate) || 12.07) / 100;
+  const nlwRate = Number(payrollRates.nlwRate) || 12.21;
+
   const effectiveRate = member.isSalaried && member.contractHours > 0
     ? member.annualSalary / (52 * member.contractHours)
     : Number(member.rate) || 0;
+
+  const impliedActualHourlyRate =
+    member.isSalaried && workedHours > 0 && member.annualSalary > 0
+      ? (member.annualSalary / 52) / workedHours
+      : effectiveRate;
+
+  const isNlwBreach =
+    member.isSalaried &&
+    member.annualSalary > 0 &&
+    workedHours > 0 &&
+    impliedActualHourlyRate < nlwRate;
 
   const gross = workedHours * effectiveRate;
   const hasCustomOverride = member.onCostPct !== null && member.onCostPct !== undefined && member.onCostPct !== '';
@@ -245,21 +401,21 @@ function computeMemberPayroll(member, workedHours) {
   let basisLabel = 'Default';
 
   if (member.isCoverOnly) {
-    ni = gross > UK_ER_NI_WEEKLY_THRESHOLD ? (gross - UK_ER_NI_WEEKLY_THRESHOLD) * UK_ER_NI_RATE : 0;
+    ni = gross > erNiThreshold ? (gross - erNiThreshold) * erNiRate : 0;
     pension = 0;
     holiday = 0;
-    basisLabel = gross > UK_ER_NI_WEEKLY_THRESHOLD ? 'Cover (NI above £96)' : 'Cover (Under NI)';
+    basisLabel = gross > erNiThreshold ? `Cover (NI > £${erNiThreshold})` : 'Cover (Under NI)';
   } else if (member.isSalaried) {
     if (hasCustomOverride) {
       const overridePct = Number(member.onCostPct);
       const totalCustom = gross * (overridePct / 100);
-      pension = gross * UK_PENSION_RATE;
+      pension = gross * pensionRate;
       ni = Math.max(0, totalCustom - pension);
       holiday = 0;
       basisLabel = `Salary (${overridePct.toFixed(1)}%)`;
     } else {
-      ni = gross > UK_ER_NI_WEEKLY_THRESHOLD ? (gross - UK_ER_NI_WEEKLY_THRESHOLD) * UK_ER_NI_RATE : 0;
-      pension = gross * UK_PENSION_RATE;
+      ni = gross > erNiThreshold ? (gross - erNiThreshold) * erNiRate : 0;
+      pension = gross * pensionRate;
       holiday = 0;
       basisLabel = 'Salary (No Hol)';
     }
@@ -267,32 +423,32 @@ function computeMemberPayroll(member, workedHours) {
     if (hasCustomOverride) {
       const overridePct = Number(member.onCostPct);
       if (Math.abs(overridePct - 12.1) < 0.05) {
-        holiday = gross * UK_HOLIDAY_ACCRUAL_RATE;
+        holiday = gross * holidayAccrualRate;
         ni = 0;
         pension = 0;
         basisLabel = 'U21 / Holiday Only';
       } else if (Math.abs(overridePct - 25.0) < 0.05) {
-        holiday = gross * UK_HOLIDAY_ACCRUAL_RATE;
+        holiday = gross * holidayAccrualRate;
         ni = gross * 0.1293;
         pension = 0;
         basisLabel = 'Opt-Out (25%)';
       } else if (Math.abs(overridePct - 14.0) < 0.05) {
-        holiday = gross * UK_HOLIDAY_ACCRUAL_RATE;
+        holiday = gross * holidayAccrualRate;
         pension = gross * 0.0193;
         ni = 0;
         basisLabel = 'Emp Allow (14%)';
       } else {
         const totalCustom = gross * (overridePct / 100);
-        holiday = Math.min(totalCustom, gross * UK_HOLIDAY_ACCRUAL_RATE);
+        holiday = Math.min(totalCustom, gross * holidayAccrualRate);
         const rem = Math.max(0, totalCustom - holiday);
-        pension = Math.min(rem, gross * UK_PENSION_RATE);
+        pension = Math.min(rem, gross * pensionRate);
         ni = Math.max(0, rem - pension);
         basisLabel = `Custom (${overridePct.toFixed(1)}%)`;
       }
     } else {
       ni = gross * 0.133;
-      pension = gross * 0.030;
-      holiday = gross * 0.121;
+      pension = gross * pensionRate;
+      holiday = gross * holidayAccrualRate;
       basisLabel = 'Default (28.4%)';
     }
   }
@@ -303,6 +459,8 @@ function computeMemberPayroll(member, workedHours) {
 
   return {
     effectiveRate,
+    impliedActualHourlyRate,
+    isNlwBreach,
     gross,
     ni,
     pension,
@@ -405,7 +563,6 @@ export default function App() {
   const [mobileViewMode, setMobileViewMode] = useState('MINIMAL');
   const [mobileSelectedDay, setMobileSelectedDay] = useState('mon');
 
-  const now = useMemo(() => new Date(), []);
   const nextWeekDate = useMemo(() => {
     const d = new Date();
     d.setDate(d.getDate() + 7);
@@ -458,11 +615,20 @@ export default function App() {
 
   const [venueStaffList, setVenueStaffList] = useState([]);
   const [categories, setCategories] = useState(BLANK_CATEGORIES);
+  const [categoriesDirty, setCategoriesDirty] = useState(false);
+
   const [presetsByDay, setPresetsByDay] = useState(BLANK_PRESETS_BY_DAY);
+  const [presetsDirty, setPresetsDirty] = useState(false);
+
+  const [availabilityDirty, setAvailabilityDirty] = useState(false);
+
   const [shiftDisplayMode, setShiftDisplayMode] = useState('TIME');
   const [benchmarks, setBenchmarks] = useState(BLANK_BENCHMARKS);
+  const [targetLabourPct, setTargetLabourPct] = useState(30.0);
+  const [shiftRules, setShiftRules] = useState(DEFAULT_SHIFT_RULES);
   const [breakRules, setBreakRules] = useState(DEFAULT_BREAK_RULES);
   const [holidayRules, setHolidayRules] = useState(DEFAULT_HOLIDAY_RULES);
+  const [payrollRates, setPayrollRates] = useState(DEFAULT_PAYROLL_RATES);
 
   const [staff, setStaff] = useState([]);
   const [grossSales, setGrossSales] = useState(BLANK_SALES);
@@ -486,6 +652,7 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showAiHelper, setShowAiHelper] = useState(false);
   const [settingsTab, setSettingsTab] = useState('STAFF');
   const [showGmPortal, setShowGmPortal] = useState(false);
   const [gmPortalTab, setGmPortalTab] = useState('QUEUE');
@@ -503,12 +670,15 @@ export default function App() {
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [newStaffPin, setNewStaffPin] = useState('');
   const [newStaffRole, setNewStaffRole] = useState('user');
+  const [newStaffSkillTier, setNewStaffSkillTier] = useState('standard');
   const [newStaffRate, setNewStaffRate] = useState('13.00');
   const [newStaffTargetHours, setNewStaffTargetHours] = useState('35');
   const [newStaffIsSalaried, setNewStaffIsSalaried] = useState(false);
   const [newStaffSalary, setNewStaffSalary] = useState('34000');
   const [newStaffContractHours, setNewStaffContractHours] = useState('45');
   const [newStaffIsCoverOnly, setNewStaffIsCoverOnly] = useState(false);
+  const [newStaffIsKeyholder, setNewStaffIsKeyholder] = useState(false);
+  const [newStaffQualifiedCategories, setNewStaffQualifiedCategories] = useState([]);
   const [newStaffOnCostPreset, setNewStaffOnCostPreset] = useState('DEFAULT');
   const [newStaffCustomOnCost, setNewStaffCustomOnCost] = useState('28.4');
 
@@ -518,11 +688,14 @@ export default function App() {
   const [editStaffEmail, setEditStaffEmail] = useState('');
   const [editStaffPin, setEditStaffPin] = useState('');
   const [editStaffRole, setEditStaffRole] = useState('user');
+  const [editStaffSkillTier, setEditStaffSkillTier] = useState('standard');
   const [editStaffIsSalaried, setEditStaffIsSalaried] = useState(false);
   const [editStaffSalary, setEditStaffSalary] = useState('34000');
   const [editStaffContractHours, setEditStaffContractHours] = useState('45');
   const [editStaffRate, setEditStaffRate] = useState('13.00');
   const [editStaffTargetHours, setEditStaffTargetHours] = useState('35');
+  const [editStaffIsKeyholder, setEditStaffIsKeyholder] = useState(false);
+  const [editStaffQualifiedCategories, setEditStaffQualifiedCategories] = useState([]);
   const [editStaffOnCostPreset, setEditStaffOnCostPreset] = useState('DEFAULT');
   const [editStaffCustomOnCost, setEditStaffCustomOnCost] = useState('28.4');
 
@@ -564,24 +737,35 @@ export default function App() {
     }
 
     const id = `${venueId}_owner_${Date.now()}`;
-    await supabase.from('venue_staff').insert({
+    const { error } = await supabase.from('venue_staff').insert({
       id,
       venue_id: venueId,
       name: ownerDisplayName,
       email: activeVenue.email || null,
-      pin_code: cleanPin,
       access_role: 'admin',
+      skill_tier: 'senior',
       is_cover_only: false,
+      is_keyholder: true,
+      qualified_categories: [],
       is_salaried: true,
       annual_salary: 0,
       contract_hours: 40,
       rate: 0,
       target_weekly_hours: 40,
-      availability: { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
+      availability: DEFAULT_WEEK_AVAILABILITY,
       is_active: true,
       display_order: 0
     });
-    fetchVenueStaffAndConfig();
+
+    if (!error) {
+      const { error: pinErr } = await supabase.rpc('set_staff_pin_hash', {
+        p_venue_id: venueId,
+        p_staff_id: id,
+        p_pin: cleanPin
+      });
+      if (pinErr) alert(pinErr.message);
+      fetchVenueStaffAndConfig();
+    }
   };
 
   const weekPickerDays = useMemo(() => {
@@ -602,7 +786,7 @@ export default function App() {
       cells.push({
         dayNumber: d,
         dateObj: dt,
-        isoDate: dt.toISOString().split('T')[0],
+        isoDate: toLocalISODate(dt),
         weekId: wInfo.weekId,
         isCurrentMonth: true
       });
@@ -627,19 +811,47 @@ export default function App() {
   };
 
   const saveVenueSettingsToDb = async (patch) => {
-    if (!supabase || !venueId) return;
-    const payload = {
-      id: configRecordId,
-      venue_id: venueId,
-      ...patch
-    };
-    const { error } = await supabase
-      .from('venue_settings')
-      .upsert(payload, { onConflict: 'venue_id' });
-
-    if (error) {
-      await supabase.from('venue_settings').upsert(payload, { onConflict: 'id' });
+    if (!supabase || !venueId) {
+      return { ok: false, error: 'Database connection not active.' };
     }
+
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from('venue_settings')
+      .select('id')
+      .eq('venue_id', venueId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      return { ok: false, error: fetchErr.message };
+    }
+
+    if (existingRow?.id) {
+      const { error: updateErr } = await supabase
+        .from('venue_settings')
+        .update(patch)
+        .eq('venue_id', venueId);
+
+      if (updateErr) {
+        return { ok: false, error: updateErr.message };
+      }
+    } else {
+      const { error: insertErr } = await supabase
+        .from('venue_settings')
+        .insert({
+          id: configRecordId,
+          venue_id: venueId,
+          presets_by_day: BLANK_PRESETS_BY_DAY,
+          shift_categories: BLANK_CATEGORIES,
+          shift_display_mode: 'TIME',
+          ...patch
+        });
+
+      if (insertErr) {
+        return { ok: false, error: insertErr.message };
+      }
+    }
+
+    return { ok: true };
   };
 
   const fetchVenueStaffAndConfig = async () => {
@@ -652,7 +864,16 @@ export default function App() {
       .order('display_order', { ascending: true });
 
     if (staffData) {
-      setVenueStaffList(staffData);
+      setVenueStaffList(
+        staffData.map((s) => ({
+          ...s,
+          availability: normalizeWeekAvailability(s.availability),
+          skill_tier: s.skill_tier || 'standard',
+          is_keyholder: Boolean(s.is_keyholder),
+          qualified_categories: Array.isArray(s.qualified_categories) ? s.qualified_categories : []
+        }))
+      );
+      setAvailabilityDirty(false);
     }
 
     const { data: configData } = await supabase
@@ -666,9 +887,26 @@ export default function App() {
       setCategories(configData.shift_categories || BLANK_CATEGORIES);
       setShiftDisplayMode(configData.shift_display_mode || 'TIME');
       setBreakRules(configData.break_rules || DEFAULT_BREAK_RULES);
+      setTargetLabourPct(
+        configData.target_labour_pct !== null && configData.target_labour_pct !== undefined
+          ? Number(configData.target_labour_pct)
+          : 30.0
+      );
+      setShiftRules({
+        ...DEFAULT_SHIFT_RULES,
+        ...(configData.shift_rules || {}),
+        openingHours: {
+          ...DEFAULT_SHIFT_RULES.openingHours,
+          ...(configData.shift_rules?.openingHours || {})
+        }
+      });
       setHolidayRules({
         ...DEFAULT_HOLIDAY_RULES,
         ...(configData.holiday_rules || {})
+      });
+      setPayrollRates({
+        ...DEFAULT_PAYROLL_RATES,
+        ...(configData.payroll_rates || {})
       });
       setBenchmarks(
         configData.standard_daily_hours && configData.standard_staff_count
@@ -683,9 +921,15 @@ export default function App() {
       setCategories(BLANK_CATEGORIES);
       setShiftDisplayMode('TIME');
       setBreakRules(DEFAULT_BREAK_RULES);
+      setTargetLabourPct(30.0);
+      setShiftRules(DEFAULT_SHIFT_RULES);
       setHolidayRules(DEFAULT_HOLIDAY_RULES);
+      setPayrollRates(DEFAULT_PAYROLL_RATES);
       setBenchmarks(BLANK_BENCHMARKS);
     }
+
+    setCategoriesDirty(false);
+    setPresetsDirty(false);
   };
 
   const fetchHolidaysAndLocks = async () => {
@@ -721,8 +965,6 @@ export default function App() {
     if (!supabase) return;
     const channel = supabase
       .channel(`realtime_venue_${venueId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'venue_staff' }, () => fetchVenueStaffAndConfig())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'venue_settings' }, () => fetchVenueStaffAndConfig())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'holiday_requests' }, () => fetchHolidaysAndLocks())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'locked_dates' }, () => fetchHolidaysAndLocks())
       .subscribe();
@@ -799,10 +1041,13 @@ export default function App() {
           name: member.name,
           phone: member.phone || '',
           email: member.email || '',
-          pinCode: member.pin_code || '',
+          hasPin: Boolean(member.pin_hash || member.pin_code),
           accessRole: member.access_role || 'user',
+          skillTier: member.skill_tier || 'standard',
           isCoverOnly: member.is_cover_only || false,
-          availability: member.availability || { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
+          isKeyholder: Boolean(member.is_keyholder),
+          qualifiedCategories: Array.isArray(member.qualified_categories) ? member.qualified_categories : [],
+          availability: normalizeWeekAvailability(member.availability),
           isSalaried: member.is_salaried,
           annualSalary: Number(member.annual_salary) || 0,
           contractHours: Number(member.contract_hours) || 0,
@@ -877,22 +1122,11 @@ export default function App() {
   };
 
   const handleSwitchMode = (mode) => {
-    if (mode === 'ACTUAL') {
-      setActiveDate(now);
-      setPickerMonthDate(now);
-      setActiveMode('ACTUAL');
-    } else {
-      const d = new Date();
-      d.setDate(d.getDate() + 7);
-      setActiveDate(d);
-      setPickerMonthDate(d);
-      setActiveMode('PROJECTED');
-    }
+    setActiveMode(mode);
   };
 
   const navigateWeek = (direction) => {
-    const next = new Date(activeDate);
-    next.setDate(next.getDate() + direction * 7);
+    const next = new Date(activeDate.getFullYear(), activeDate.getMonth(), activeDate.getDate() + direction * 7);
     setActiveDate(next);
     setPickerMonthDate(next);
   };
@@ -912,7 +1146,7 @@ export default function App() {
   };
 
   const handleJumpToHolidayWeek = (startDateStr) => {
-    const target = new Date(startDateStr);
+    const target = parseLocalDate(startDateStr);
     setActiveDate(target);
     setPickerMonthDate(target);
     setActiveMode('PROJECTED');
@@ -953,6 +1187,7 @@ export default function App() {
     let totalPension = 0;
     let totalHolidayAccrual = 0;
     let totalEmployerCost = 0;
+    const targetPct = Number(targetLabourPct) || 30.0;
 
     const staffStats = staff.map(member => {
       let paidHours = 0;
@@ -976,7 +1211,7 @@ export default function App() {
       });
 
       paidHours = Math.round(paidHours * 100) / 100;
-      const payroll = computeMemberPayroll(member, paidHours);
+      const payroll = computeMemberPayroll(member, paidHours, payrollRates);
 
       totalWeeklyHours += paidHours;
       totalGrossWage += payroll.gross;
@@ -1009,7 +1244,7 @@ export default function App() {
     const rawWagePct = totalWeeklyNetSales > 0 ? (totalGrossWage / totalWeeklyNetSales) * 100 : 0;
     const overallLabourPct = totalWeeklyNetSales > 0 ? (totalEmployerCost / totalWeeklyNetSales) * 100 : 0;
     const achievedNetMarginPct = totalWeeklyNetSales > 0 ? 100 - overallLabourPct : 0;
-    const breakEvenNetSales = totalEmployerCost > 0 ? totalEmployerCost / 0.30 : 0;
+    const breakEvenNetSales = totalEmployerCost > 0 && targetPct > 0 ? totalEmployerCost / (targetPct / 100) : 0;
     const breakEvenGrossSales = breakEvenNetSales * 1.20;
 
     const dailyMetrics = {};
@@ -1073,8 +1308,9 @@ export default function App() {
       breakEvenNetSales,
       breakEvenGrossSales,
       dailyMetrics,
+      targetPct
     };
-  }, [staff, grossSales, currentViewWeek, holidayRequests, benchmarks, breakRules]);
+  }, [staff, grossSales, currentViewWeek, holidayRequests, benchmarks, breakRules, payrollRates, targetLabourPct]);
 
   const projectedSummary = useMemo(() => {
     if (!projectedComparisonData) return null;
@@ -1111,7 +1347,7 @@ export default function App() {
         onCostPct: liveMeta ? liveMeta.on_cost_pct : ps.onCostPct
       };
 
-      const payroll = computeMemberPayroll(mergedMember, pHrs);
+      const payroll = computeMemberPayroll(mergedMember, pHrs, payrollRates);
       totalHours += pHrs;
       totalGrossWage += payroll.gross;
       totalNi += payroll.ni;
@@ -1145,10 +1381,17 @@ export default function App() {
       projMarginPct,
       perStaff
     };
-  }, [projectedComparisonData, currentViewWeek, holidayRequests, venueStaffList, breakRules]);
+  }, [projectedComparisonData, currentViewWeek, holidayRequests, venueStaffList, breakRules, payrollRates]);
 
-  const updateShift = (staffId, dayKey, shiftData) => {
+  const updateShift = async (staffId, dayKey, shiftData) => {
     if (isPublished) return;
+    const targetMember = staff.find((m) => m.id === staffId);
+
+    const availWarning = getShiftAvailabilityWarning(targetMember, dayKey, shiftData);
+    if (availWarning && !window.confirm(availWarning)) {
+      return;
+    }
+
     const updated = staff.map(m => {
       if (m.id !== staffId) return m;
       return {
@@ -1160,8 +1403,172 @@ export default function App() {
       };
     });
     setStaff(updated);
-    persistChanges(updated, grossSales, draftStatus);
     setActiveCell(null);
+
+    const modeKey = activeMode.toLowerCase();
+    const recordId = `${venueId}_${currentViewWeek.weekId}_${modeKey}`;
+    localStorage.setItem(`nd_${recordId}`, JSON.stringify({
+      staff: updated,
+      grossSales,
+      sales: grossSales,
+      status: draftStatus
+    }));
+
+    if (modeKey === 'projected') {
+      setProjectedComparisonData({
+        id: recordId,
+        venue_id: venueId,
+        week_id: currentViewWeek.weekId,
+        mode: 'projected',
+        status: draftStatus,
+        staff: updated,
+        sales: grossSales
+      });
+    }
+
+    if (!supabase) {
+      setSyncStatus('offline');
+      return;
+    }
+
+    setSyncStatus('saving');
+    const { error } = await supabase.rpc('patch_rota_shift', {
+      p_venue_id: venueId,
+      p_week_id: currentViewWeek.weekId,
+      p_mode: modeKey,
+      p_staff_id: staffId,
+      p_staff_name: targetMember?.name || '',
+      p_day_key: dayKey,
+      p_shift: shiftData,
+      p_pin: null
+    });
+    setSyncStatus(error ? 'offline' : 'synced');
+  };
+
+  // One-tap sick-call cover finder for the currently selected cell
+  const coverCandidatesForActiveCell = useMemo(() => {
+    if (!activeCell) return [];
+    const { staffId, dayKey } = activeCell;
+    const dayObj = currentViewWeek.daysArray.find((d) => d.key === dayKey);
+    const currentMember = staff.find((s) => s.id === staffId);
+    const existingShift = currentMember?.shifts?.[dayKey];
+
+    const shiftToCover =
+      existingShift && !isNonWorkedMarker(existingShift) && existingShift.start && existingShift.end
+        ? existingShift
+        : { start: customStart, end: customEnd, categoryId: customCategory || 'DEFAULT' };
+
+    const allCandidates = venueStaffList
+      .filter((m) => m.is_active !== false && m.id !== staffId)
+      .map((m) => {
+        const onGrid = staff.find((s) => s.id === m.id);
+        const gridShift = onGrid?.shifts?.[dayKey];
+        const isAlreadyWorkingToday = gridShift && !gridShift.isOff;
+        const onHoliday = dayObj
+          ? holidayRequests.some(
+              (r) =>
+                r.status !== 'rejected' &&
+                r.staff_id === m.id &&
+                dayObj.isoDate >= r.start_date &&
+                dayObj.isoDate <= r.end_date
+            )
+          : false;
+        const normalizedMember = {
+          ...m,
+          availability: normalizeWeekAvailability(m.availability)
+        };
+        const availOk = isShiftWithinAvailability(
+          normalizedMember,
+          dayKey,
+          shiftToCover.start,
+          shiftToCover.end
+        ).ok;
+
+        return {
+          member: normalizedMember,
+          onGrid,
+          isAlreadyWorkingToday,
+          onHoliday,
+          availOk,
+          shiftToCover
+        };
+      })
+      .filter((c) => !c.isAlreadyWorkingToday && !c.onHoliday && c.availOk)
+      .sort((a, b) => Number(b.member.is_cover_only) - Number(a.member.is_cover_only));
+
+    return allCandidates;
+  }, [activeCell, currentViewWeek, staff, venueStaffList, holidayRequests, customStart, customEnd, customCategory]);
+
+  const handleAssignCoverForActiveCell = async (candidate) => {
+    if (!activeCell || isPublished) return;
+    const { staffId, dayKey } = activeCell;
+    const { member, onGrid, shiftToCover } = candidate;
+
+    // 1. Clear the original worker's shift to OFF
+    let nextStaffList = staff.map((m) =>
+      m.id === staffId ? { ...m, shifts: { ...m.shifts, [dayKey]: { label: 'Set OFF', isOff: true } } } : m
+    );
+
+    // 2. If cover candidate isn't on this week's grid yet (e.g. Cover Pool), add them
+    if (!onGrid) {
+      nextStaffList.push({
+        id: member.id,
+        name: member.name,
+        phone: member.phone || '',
+        email: member.email || '',
+        isCoverOnly: Boolean(member.is_cover_only),
+        isKeyholder: Boolean(member.is_keyholder),
+        skillTier: member.skill_tier || 'standard',
+        qualifiedCategories: Array.isArray(member.qualified_categories) ? member.qualified_categories : [],
+        availability: member.availability,
+        isSalaried: Boolean(member.is_salaried),
+        annualSalary: Number(member.annual_salary) || 0,
+        contractHours: Number(member.contract_hours) || 0,
+        rate: Number(member.rate) || 13.0,
+        targetWeeklyHours: Number(member.target_weekly_hours) || 8,
+        onCostPct: member.on_cost_pct !== null && member.on_cost_pct !== undefined ? Number(member.on_cost_pct) : null,
+        shifts: { ...BLANK_SHIFTS, [dayKey]: shiftToCover }
+      });
+    } else {
+      nextStaffList = nextStaffList.map((m) =>
+        m.id === member.id ? { ...m, shifts: { ...m.shifts, [dayKey]: shiftToCover } } : m
+      );
+    }
+
+    setStaff(nextStaffList);
+    setActiveCell(null);
+    await persistChanges(nextStaffList, grossSales, draftStatus);
+  };
+
+  const updateDailySales = async (dayKey, rawVal) => {
+    if (isPublished) return;
+    const updated = { ...grossSales, [dayKey]: rawVal };
+    setGrossSales(updated);
+
+    const modeKey = activeMode.toLowerCase();
+    const recordId = `${venueId}_${currentViewWeek.weekId}_${modeKey}`;
+    localStorage.setItem(`nd_${recordId}`, JSON.stringify({
+      staff,
+      grossSales: updated,
+      sales: updated,
+      status: draftStatus
+    }));
+
+    if (!supabase) {
+      setSyncStatus('offline');
+      return;
+    }
+
+    setSyncStatus('saving');
+    const { error } = await supabase.rpc('patch_rota_sales', {
+      p_venue_id: venueId,
+      p_week_id: currentViewWeek.weekId,
+      p_mode: modeKey,
+      p_day_key: dayKey,
+      p_amount: Number(rawVal) || 0,
+      p_pin: null
+    });
+    setSyncStatus(error ? 'offline' : 'synced');
   };
 
   const applyCustomShift = () => {
@@ -1173,7 +1580,6 @@ export default function App() {
     });
   };
 
-  // Single pale-blue Default when no custom category is set/matched
   const getCategoryConfig = (catId) => {
     if (!catId || catId === 'DEFAULT') return PALE_BLUE_DEFAULT_CATEGORY;
     return categories.find(c => c.id === catId) || PALE_BLUE_DEFAULT_CATEGORY;
@@ -1207,7 +1613,10 @@ export default function App() {
       phone: coverMember.phone || '',
       email: coverMember.email || '',
       isCoverOnly: true,
-      availability: coverMember.availability || { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
+      skillTier: coverMember.skill_tier || 'standard',
+      isKeyholder: Boolean(coverMember.is_keyholder),
+      qualifiedCategories: Array.isArray(coverMember.qualified_categories) ? coverMember.qualified_categories : [],
+      availability: normalizeWeekAvailability(coverMember.availability),
       isSalaried: false,
       annualSalary: 0,
       contractHours: 0,
@@ -1222,12 +1631,23 @@ export default function App() {
     setShowSettings(false);
   };
 
+  const handleApplyAiDraft = (draftStaffList) => {
+    if (isPublished) return;
+    const merged = staff.map((currentM) => {
+      const match = draftStaffList.find((d) => d.id === currentM.id);
+      return match ? { ...currentM, shifts: match.shifts } : currentM;
+    });
+    setStaff(merged);
+    persistChanges(merged, grossSales, draftStatus);
+  };
+
   const handleExportExcel = (type) => {
     setIsExporting(true);
     try {
       const rows = [];
       const vName = activeVenue?.venue_name || 'Venue';
       rows.push([`${vName} - ${currentViewWeek.weekId} (${activeMode}) - ${type}`]);
+      rows.push(['Operational management estimate only — verify statutory deductions in payroll software.']);
       rows.push([]);
 
       rows.push([
@@ -1579,7 +1999,7 @@ export default function App() {
           {
             title: 'NET SALES (EX VAT)',
             value: `£${calculations.totalWeeklyNetSales.toFixed(2)}`,
-            sub: `30% Break-Even: £${calculations.breakEvenGrossSales.toFixed(0)} Gross`
+            sub: `${calculations.targetPct.toFixed(0)}% Break-Even: £${calculations.breakEvenGrossSales.toFixed(0)} Gross`
           },
           {
             title: 'BASE PAY vs. LOADED LABOUR',
@@ -1957,6 +2377,15 @@ export default function App() {
         }
       }
 
+      pdf.setFont('helvetica', 'italic');
+      pdf.setFontSize(6.5);
+      pdf.setTextColor(148, 163, 184);
+      pdf.text(
+        'Operational management estimate only — verify statutory deductions in payroll software.',
+        margin,
+        pageHeight - 5
+      );
+
       pdf.save(`${venueId}-${activeMode}-${currentViewWeek.weekId}-${type}.pdf`);
     } catch (err) {
       console.error('PDF export failed:', err);
@@ -1985,6 +2414,18 @@ export default function App() {
     return found ? found.pct : null;
   };
 
+  const toggleNewStaffQualCategory = (catId) => {
+    setNewStaffQualifiedCategories((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId]
+    );
+  };
+
+  const toggleEditStaffQualCategory = (catId) => {
+    setEditStaffQualifiedCategories((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId]
+    );
+  };
+
   const handleAddNewStaff = async (e) => {
     e.preventDefault();
     if (!newStaffName.trim() || !supabase) return;
@@ -2007,27 +2448,44 @@ export default function App() {
       name: newStaffName.trim(),
       phone: newStaffPhone.trim() || null,
       email: newStaffEmail.trim() || null,
-      pin_code: cleanPin || String(Math.floor(1000 + Math.random() * 9000)),
       access_role: newStaffRole,
+      skill_tier: newStaffSkillTier,
       is_cover_only: newStaffIsCoverOnly,
+      is_keyholder: newStaffIsKeyholder,
+      qualified_categories: newStaffQualifiedCategories,
       is_salaried: newStaffIsCoverOnly ? false : newStaffIsSalaried,
       annual_salary: !newStaffIsCoverOnly && newStaffIsSalaried ? Number(newStaffSalary) : 0,
       contract_hours: !newStaffIsCoverOnly && newStaffIsSalaried ? Number(newStaffContractHours) : 0,
       rate: Number(newStaffRate) || 13.00,
       target_weekly_hours: Number(newStaffTargetHours) || 35,
       on_cost_pct: onCostPctValue,
-      availability: { mon: 'FULL', tue: 'FULL', wed: 'FULL', thu: 'FULL', fri: 'FULL', sat: 'FULL', sun: 'FULL' },
+      availability: DEFAULT_WEEK_AVAILABILITY,
       is_active: true,
       display_order: order
     };
 
     const { error } = await supabase.from('venue_staff').insert(payload);
     if (!error) {
+      const pinToSet = cleanPin || String(Math.floor(1000 + Math.random() * 9000));
+      const { error: pinErr } = await supabase.rpc('set_staff_pin_hash', {
+        p_venue_id: venueId,
+        p_staff_id: id,
+        p_pin: pinToSet
+      });
+      if (pinErr) {
+        alert(`Staff added, but PIN was not set: ${pinErr.message}`);
+      } else if (!cleanPin) {
+        alert(`Assigned PIN ${pinToSet} to ${newStaffName.trim()}.`);
+      }
+
       setNewStaffName('');
       setNewStaffPhone('');
       setNewStaffEmail('');
       setNewStaffPin('');
       setNewStaffRole('user');
+      setNewStaffSkillTier('standard');
+      setNewStaffIsKeyholder(false);
+      setNewStaffQualifiedCategories([]);
       setNewStaffOnCostPreset('DEFAULT');
       setNewStaffCustomOnCost('28.4');
       fetchVenueStaffAndConfig();
@@ -2041,8 +2499,11 @@ export default function App() {
     setEditStaffName(member.name);
     setEditStaffPhone(member.phone || '');
     setEditStaffEmail(member.email || '');
-    setEditStaffPin(member.pin_code || '');
+    setEditStaffPin('');
     setEditStaffRole(member.access_role || 'user');
+    setEditStaffSkillTier(member.skill_tier || 'standard');
+    setEditStaffIsKeyholder(Boolean(member.is_keyholder));
+    setEditStaffQualifiedCategories(Array.isArray(member.qualified_categories) ? member.qualified_categories : []);
     setEditStaffIsSalaried(Boolean(member.is_salaried));
     setEditStaffSalary(String(member.annual_salary || '34000'));
     setEditStaffContractHours(String(member.contract_hours || '45'));
@@ -2075,8 +2536,10 @@ export default function App() {
       name: editStaffName.trim(),
       phone: editStaffPhone.trim() || null,
       email: editStaffEmail.trim() || null,
-      pin_code: cleanPin || editingStaffMember.pin_code || null,
       access_role: editStaffRole,
+      skill_tier: editStaffSkillTier,
+      is_keyholder: editStaffIsKeyholder,
+      qualified_categories: editStaffQualifiedCategories,
       is_salaried: isCover ? false : editStaffIsSalaried,
       annual_salary: !isCover && editStaffIsSalaried ? Number(editStaffSalary) : 0,
       contract_hours: !isCover && editStaffIsSalaried ? Number(editStaffContractHours) : 0,
@@ -2087,8 +2550,21 @@ export default function App() {
 
     const { error } = await supabase.from('venue_staff').update(updates).eq('id', editingStaffMember.id);
     if (!error) {
+      if (cleanPin) {
+        const { error: pinErr } = await supabase.rpc('set_staff_pin_hash', {
+          p_venue_id: venueId,
+          p_staff_id: editingStaffMember.id,
+          p_pin: cleanPin
+        });
+        if (pinErr) {
+          alert(pinErr.message);
+          return;
+        }
+      }
       setEditingStaffMember(null);
       fetchVenueStaffAndConfig();
+    } else {
+      alert(error.message);
     }
   };
 
@@ -2104,24 +2580,43 @@ export default function App() {
     setHolidayRequests(prev => prev.filter(r => r.staff_id !== staffId));
   };
 
-  const handleUpdateAvailability = async (staffId, dayKey, status) => {
-    const target = venueStaffList.find(s => s.id === staffId);
-    if (!target || !supabase) return;
+  const handleUpdateStaffDayAvailability = (staffId, dayKey, patch) => {
+    setVenueStaffList((prev) =>
+      prev.map((s) => {
+        if (s.id !== staffId) return s;
+        const curDay = normalizeDayAvailability(s.availability?.[dayKey]);
+        const nextAvail = {
+          ...normalizeWeekAvailability(s.availability),
+          [dayKey]: { ...curDay, ...patch }
+        };
+        return { ...s, availability: nextAvail };
+      })
+    );
+    setAvailabilityDirty(true);
+  };
 
-    const updatedAvail = {
-      ...(target.availability || {}),
-      [dayKey]: status
-    };
-
-    await supabase.from('venue_staff').update({ availability: updatedAvail }).eq('id', staffId);
-    setVenueStaffList(prev => prev.map(s => s.id === staffId ? { ...s, availability: updatedAvail } : s));
-    setStaff(prev => prev.map(s => s.id === staffId ? { ...s, availability: updatedAvail } : s));
+  const handleSaveAllAvailabilityToDb = async () => {
+    if (!supabase) return;
+    for (const member of venueStaffList.filter((s) => !s.is_cover_only)) {
+      const { error } = await supabase
+        .from('venue_staff')
+        .update({ availability: normalizeWeekAvailability(member.availability) })
+        .eq('id', member.id);
+      if (error) {
+        alert(`Could not save availability for ${member.name}: ${error.message}`);
+        return;
+      }
+    }
+    await fetchVenueStaffAndConfig();
+    setAvailabilityDirty(false);
+    alert('Staff availability saved to venue.');
   };
 
   const handleTogglePaidBreaks = async () => {
     const updated = { ...breakRules, paid: !breakRules.paid };
     setBreakRules(updated);
-    await saveVenueSettingsToDb({ break_rules: updated });
+    const res = await saveVenueSettingsToDb({ break_rules: updated });
+    if (!res.ok) alert(`Could not save break policy: ${res.error}`);
   };
 
   const handleAddBreakTier = async (e) => {
@@ -2135,14 +2630,16 @@ export default function App() {
     const updated = { ...breakRules, tiers: updatedTiers };
 
     setBreakRules(updated);
-    await saveVenueSettingsToDb({ break_rules: updated });
+    const res = await saveVenueSettingsToDb({ break_rules: updated });
+    if (!res.ok) alert(`Could not save break tier: ${res.error}`);
   };
 
   const handleRemoveBreakTier = async (idx) => {
     const updatedTiers = (breakRules.tiers || []).filter((_, i) => i !== idx);
     const updated = { ...breakRules, tiers: updatedTiers };
     setBreakRules(updated);
-    await saveVenueSettingsToDb({ break_rules: updated });
+    const res = await saveVenueSettingsToDb({ break_rules: updated });
+    if (!res.ok) alert(`Could not update break rules: ${res.error}`);
   };
 
   const handleBenchmarkHourChange = (dayKey, val) => {
@@ -2162,20 +2659,56 @@ export default function App() {
   };
 
   const handleSaveBenchmarksToDb = async () => {
-    await saveVenueSettingsToDb({
+    const res = await saveVenueSettingsToDb({
       standard_daily_hours: benchmarks.hours,
-      standard_staff_count: benchmarks.staffCount
+      standard_staff_count: benchmarks.staffCount,
+      target_labour_pct: Number(targetLabourPct) || 30.0,
+      payroll_rates: payrollRates
     });
-    alert('Targets saved to venue.');
+    if (!res.ok) {
+      alert(`Could not save targets & rates: ${res.error}`);
+      return;
+    }
+    await fetchVenueStaffAndConfig();
+    alert('Targets, labour % ceiling & UK payroll rates saved to venue.');
+  };
+
+  const handleUpdateOpeningHours = (dayKey, field, val) => {
+    setShiftRules((prev) => ({
+      ...prev,
+      openingHours: {
+        ...(prev.openingHours || DEFAULT_SHIFT_RULES.openingHours),
+        [dayKey]: {
+          ...(prev.openingHours?.[dayKey] || { open: '10:00', close: '00:00' }),
+          [field]: val
+        }
+      }
+    }));
+  };
+
+  const handleSaveShiftRulesToDb = async (e) => {
+    e.preventDefault();
+    const res = await saveVenueSettingsToDb({ shift_rules: shiftRules });
+    if (!res.ok) {
+      alert(`Could not save shift rules: ${res.error}`);
+      return;
+    }
+    await fetchVenueStaffAndConfig();
+    alert('Venue shift rules & opening hours saved.');
   };
 
   const handleSaveHolidayRulesToDb = async (e) => {
     e.preventDefault();
-    await saveVenueSettingsToDb({ holiday_rules: holidayRules });
+    const res = await saveVenueSettingsToDb({ holiday_rules: holidayRules });
+    if (!res.ok) {
+      alert(`Could not save holiday rules: ${res.error}`);
+      return;
+    }
+    await fetchVenueStaffAndConfig();
     alert('Holiday rules saved to venue.');
   };
 
-  const handleAddCategory = async (e) => {
+  const handleAddCategory = (e) => {
     e.preventDefault();
     if (!newCatLabel.trim()) return;
 
@@ -2188,9 +2721,8 @@ export default function App() {
       text: newCatColor
     };
 
-    const updated = [...categories, newCat];
-    setCategories(updated);
-    await saveVenueSettingsToDb({ shift_categories: updated });
+    setCategories((prev) => [...prev, newCat]);
+    setCategoriesDirty(true);
     setNewCatLabel('');
   };
 
@@ -2200,39 +2732,48 @@ export default function App() {
     setEditCategoryColor(cat.color);
   };
 
-  const handleSaveEditCategory = async (catId) => {
+  const handleSaveEditCategory = (catId) => {
     if (!editCategoryLabel.trim()) return;
 
-    const updated = categories.map(c => {
-      if (c.id === catId) {
-        return {
-          ...c,
-          label: editCategoryLabel.trim(),
-          color: editCategoryColor,
-          bg: `${editCategoryColor}15`,
-          text: editCategoryColor
-        };
-      }
-      return c;
-    });
-
-    setCategories(updated);
+    setCategories((prev) =>
+      prev.map((c) =>
+        c.id === catId
+          ? {
+              ...c,
+              label: editCategoryLabel.trim(),
+              color: editCategoryColor,
+              bg: `${editCategoryColor}15`,
+              text: editCategoryColor
+            }
+          : c
+      )
+    );
+    setCategoriesDirty(true);
     setEditingCategoryId(null);
-    await saveVenueSettingsToDb({ shift_categories: updated });
   };
 
-  const handleRemoveCategory = async (catId) => {
-    const updated = categories.filter(c => c.id !== catId);
-    setCategories(updated);
-    await saveVenueSettingsToDb({ shift_categories: updated });
+  const handleRemoveCategory = (catId) => {
+    setCategories((prev) => prev.filter((c) => c.id !== catId));
+    setCategoriesDirty(true);
   };
 
-  const handleToggleShiftDisplayMode = async (nextMode) => {
+  const handleSaveCategoriesToDb = async () => {
+    const res = await saveVenueSettingsToDb({ shift_categories: categories });
+    if (!res.ok) {
+      alert(`Could not save categories: ${res.error}`);
+      return;
+    }
+    await fetchVenueStaffAndConfig();
+    setCategoriesDirty(false);
+    alert('Categories saved to venue.');
+  };
+
+  const handleToggleShiftDisplayMode = (nextMode) => {
     setShiftDisplayMode(nextMode);
-    await saveVenueSettingsToDb({ shift_display_mode: nextMode });
+    setPresetsDirty(true);
   };
 
-  const handleAddPreset = async (e) => {
+  const handleAddPreset = (e) => {
     e.preventDefault();
     if (!newPresetLabel.trim()) return;
 
@@ -2243,21 +2784,34 @@ export default function App() {
       categoryId: newPresetCategory || 'DEFAULT'
     };
 
-    const updated = {
-      ...presetsByDay,
-      [presetDayTarget]: [...(presetsByDay[presetDayTarget] || []), newObj]
-    };
-
-    setPresetsByDay(updated);
-    await saveVenueSettingsToDb({ presets_by_day: updated });
+    setPresetsByDay((prev) => ({
+      ...prev,
+      [presetDayTarget]: [...(prev[presetDayTarget] || []), newObj]
+    }));
+    setPresetsDirty(true);
     setNewPresetLabel('');
   };
 
-  const handleRemovePreset = async (dayKey, index) => {
-    const updatedDayList = (presetsByDay[dayKey] || []).filter((_, i) => i !== index);
-    const updated = { ...presetsByDay, [dayKey]: updatedDayList };
-    setPresetsByDay(updated);
-    await saveVenueSettingsToDb({ presets_by_day: updated });
+  const handleRemovePreset = (dayKey, index) => {
+    setPresetsByDay((prev) => ({
+      ...prev,
+      [dayKey]: (prev[dayKey] || []).filter((_, i) => i !== index)
+    }));
+    setPresetsDirty(true);
+  };
+
+  const handleSavePresetsToDb = async () => {
+    const res = await saveVenueSettingsToDb({
+      presets_by_day: presetsByDay,
+      shift_display_mode: shiftDisplayMode
+    });
+    if (!res.ok) {
+      alert(`Could not save presets: ${res.error}`);
+      return;
+    }
+    await fetchVenueStaffAndConfig();
+    setPresetsDirty(false);
+    alert('Presets saved to venue.');
   };
 
   const addLockedDate = async (e) => {
@@ -2410,6 +2964,14 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => setShowAiHelper(true)}
+                className="p-1 rounded-md bg-purple-600 text-white"
+                title="Rota Helper"
+              >
+                <Sparkles className="w-3 h-3" />
+              </button>
+
+              <button
                 onClick={() => setShowSettings(true)}
                 className="p-1 rounded-md bg-slate-900 text-white"
                 title="Settings"
@@ -2440,7 +3002,7 @@ export default function App() {
               <span>Net: <strong className="text-slate-900">£{calculations.totalWeeklyNetSales.toFixed(0)}</strong></span>
               <span>•</span>
               <span>
-                Lab: <strong className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
+                Lab: <strong className={calculations.overallLabourPct <= calculations.targetPct ? 'text-emerald-700' : 'text-rose-700'}>
                   {calculations.overallLabourPct.toFixed(1)}%
                 </strong>
               </span>
@@ -2471,7 +3033,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* --- DESKTOP HEADER (UNCHANGED ON md+ SCREENS) --- */}
+        {/* --- DESKTOP HEADER --- */}
         <div className="hidden md:flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             <div>
@@ -2542,7 +3104,7 @@ export default function App() {
                 <span>•</span>
                 <span>Base Pay: <strong className="text-slate-700">£{calculations.totalGrossWage.toFixed(2)} ({calculations.rawWagePct.toFixed(1)}%)</strong></span>
                 <span>•</span>
-                <span>Loaded Labour: <strong className="text-slate-900">£{calculations.totalEmployerCost.toFixed(2)} ({calculations.overallLabourPct.toFixed(1)}%)</strong></span>
+                <span>Loaded Labour: <strong className="text-slate-900">£{calculations.totalEmployerCost.toFixed(2)} ({calculations.overallLabourPct.toFixed(1)}% / {calculations.targetPct}% tgt)</strong></span>
               </div>
             </div>
           </div>
@@ -2559,6 +3121,15 @@ export default function App() {
             >
               {showAvailabilityOverlay ? <Eye className="w-3.5 h-3.5 text-rose-600" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
               <span>Availability</span>
+            </button>
+
+            <button
+              onClick={() => setShowAiHelper(true)}
+              className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-purple-600 text-white hover:bg-purple-700 transition flex items-center gap-1.5 shadow-2xs"
+              title="Open AI Rota Helper"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Rota AI</span>
             </button>
 
             <button
@@ -2710,7 +3281,6 @@ export default function App() {
         )}
       </div>
 
-      {/* Show Self-Add Prompt ONLY when zero admins exist on the roster */}
       {!hasAnyAdmin && (
         <div className="max-w-[1400px] mx-auto mb-2.5 p-2.5 bg-purple-50 border border-purple-200 rounded-xl flex items-center justify-between gap-2 text-xs">
           <div className="text-purple-950 font-semibold">
@@ -2726,7 +3296,7 @@ export default function App() {
         </div>
       )}
 
-      {/* --- IPHONE PORTRAIT MINIMAL VIEW (< 768px ONLY) --- */}
+      {/* --- IPHONE PORTRAIT MINIMAL VIEW (< 768px ONLY — RED OVERLAY ONLY) --- */}
       {mobileViewMode === 'MINIMAL' && (
         <div className="md:hidden max-w-[1400px] mx-auto space-y-2 mb-3">
           <div className="bg-white rounded-2xl border border-slate-200/80 p-2 shadow-xs space-y-2">
@@ -2772,11 +3342,7 @@ export default function App() {
                   disabled={isPublished}
                   value={grossSales[activeMobileDayObj.key] || ''}
                   placeholder="0"
-                  onChange={(e) => {
-                    const updated = { ...grossSales, [activeMobileDayObj.key]: e.target.value };
-                    setGrossSales(updated);
-                    persistChanges(staff, updated, draftStatus);
-                  }}
+                  onChange={(e) => updateDailySales(activeMobileDayObj.key, e.target.value)}
                   className="w-20 text-right border border-slate-200 rounded-lg px-2 py-0.5 font-extrabold bg-white text-slate-900"
                 />
               </div>
@@ -2800,6 +3366,8 @@ export default function App() {
                   const shift = member.shifts[activeMobileDayObj.key];
                   const isOff = !shift || shift.isOff;
                   const catConfig = getCategoryConfig(shift?.categoryId);
+                  const dayAvail = normalizeDayAvailability(member.availability?.[activeMobileDayObj.key]);
+                  const overlayVis = getAvailabilityOverlayVisual(dayAvail);
 
                   return (
                     <div
@@ -2815,16 +3383,32 @@ export default function App() {
                           setCustomCategory('DEFAULT');
                         }
                       }}
-                      className={`py-2 flex items-center justify-between gap-2 ${
+                      className={`py-2 px-1 relative flex items-center justify-between gap-2 ${
                         isPublished ? 'cursor-default' : 'cursor-pointer active:bg-slate-50'
                       }`}
                     >
-                      <div className="min-w-0">
+                      {showAvailabilityOverlay && overlayVis.overlay === 'FULL_OFF' && (
+                        <div className="absolute inset-0 bg-rose-500/15 border border-rose-300/70 rounded-lg pointer-events-none" />
+                      )}
+                      {showAvailabilityOverlay && overlayVis.overlay === 'AM_UNAVAILABLE' && (
+                        <div className="absolute inset-y-0 left-0 w-1/2 bg-rose-500/15 border-r border-dashed border-rose-300 rounded-l-lg pointer-events-none" />
+                      )}
+                      {showAvailabilityOverlay && overlayVis.overlay === 'PM_UNAVAILABLE' && (
+                        <div className="absolute inset-y-0 right-0 w-1/2 bg-rose-500/15 border-l border-dashed border-rose-300 rounded-r-lg pointer-events-none" />
+                      )}
+
+                      <div className="min-w-0 relative z-10">
                         <div className="flex items-center gap-1">
                           <span className="font-extrabold text-slate-900 text-[11px] truncate">{member.name}</span>
+                          {member.isKeyholder && <KeyRound className="w-2.5 h-2.5 text-amber-600 shrink-0" />}
                           {stat?.isOverStandard && (
                             <span className="text-[8px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded">
                               +{stat.hoursDiff}h
+                            </span>
+                          )}
+                          {stat?.isNlwBreach && (
+                            <span className="text-[8px] font-black text-rose-700 bg-rose-50 border border-rose-200 px-1 rounded">
+                              NMW
                             </span>
                           )}
                         </div>
@@ -2833,34 +3417,36 @@ export default function App() {
                         </div>
                       </div>
 
-                      {shift?.isPaidHoliday ? (
-                        <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[10px]">
-                          Paid Hol
-                        </span>
-                      ) : shift?.isUnpaidLeave ? (
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px]">
-                          Unpaid Leave
-                        </span>
-                      ) : shift?.isSsp ? (
-                        <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 font-bold text-[10px]">
-                          SSP 🤒
-                        </span>
-                      ) : isOff ? (
-                        <span className="px-2 py-0.5 rounded-md border border-dashed border-slate-200 text-slate-400 text-[10px] font-semibold">
-                          OFF
-                        </span>
-                      ) : (
-                        <div
-                          style={{
-                            backgroundColor: catConfig.bg,
-                            borderLeftColor: catConfig.color,
-                            color: catConfig.text
-                          }}
-                          className="px-2 py-0.5 rounded-md border border-slate-200/60 border-l-[3px] font-bold text-[10px] shrink-0"
-                        >
-                          {getShiftCardDisplayText(shift)}
-                        </div>
-                      )}
+                      <div className="relative z-10">
+                        {shift?.isPaidHoliday ? (
+                          <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[10px]">
+                            Paid Hol
+                          </span>
+                        ) : shift?.isUnpaidLeave ? (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px]">
+                            Unpaid Leave
+                          </span>
+                        ) : shift?.isSsp ? (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-800 font-bold text-[10px]">
+                            SSP 🤒
+                          </span>
+                        ) : isOff ? (
+                          <span className="px-2 py-0.5 rounded-md border border-dashed border-slate-200 text-slate-400 text-[10px] font-semibold">
+                            OFF
+                          </span>
+                        ) : (
+                          <div
+                            style={{
+                              backgroundColor: catConfig.bg,
+                              borderLeftColor: catConfig.color,
+                              color: catConfig.text
+                            }}
+                            className="px-2 py-0.5 rounded-md border border-slate-200/60 border-l-[3px] font-bold text-[10px] shrink-0"
+                          >
+                            {getShiftCardDisplayText(shift)}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2948,7 +3534,10 @@ export default function App() {
                       <tr key={member.id} className="hover:bg-slate-50/40 transition">
                         <td className={`${compactView ? 'px-2 py-1' : 'p-1.5 sm:p-2.5'} sticky left-0 bg-white z-10 border-r border-slate-200/80 shadow-[2px_0_6px_rgba(15,23,42,0.03)]`}>
                           <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-slate-900 text-[11px] sm:text-sm tracking-tight truncate">{member.name}</span>
+                            <span className="font-bold text-slate-900 text-[11px] sm:text-sm tracking-tight truncate flex items-center gap-1">
+                              <span>{member.name}</span>
+                              {member.isKeyholder && <KeyRound className="w-2.5 h-2.5 text-amber-600 shrink-0" title="Keyholder / Supervisor" />}
+                            </span>
                             {stat?.isOverStandard && (
                               <span 
                                 className="text-[8px] sm:text-[9px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1 rounded shrink-0"
@@ -2966,6 +3555,16 @@ export default function App() {
                             <div className="text-[9px] sm:text-[10px] font-medium text-slate-400 mt-0.5 flex flex-wrap items-center gap-1">
                               <span className="hidden sm:inline">{stat?.shiftsCount} sh • </span>
                               <strong className="text-slate-700">{stat?.totalHours}h</strong>
+                              {member.skillTier === 'senior' && (
+                                <span className="hidden sm:inline text-[8px] font-black text-purple-700 bg-purple-50 px-1 rounded">
+                                  SR
+                                </span>
+                              )}
+                              {member.skillTier === 'trainee' && (
+                                <span className="hidden sm:inline text-[8px] font-black text-amber-700 bg-amber-50 px-1 rounded">
+                                  TR
+                                </span>
+                              )}
                               {member.isSalaried && (
                                 <span className="hidden sm:inline text-[8px] font-black text-purple-700 bg-purple-50 px-1 rounded">
                                   Sal
@@ -2974,6 +3573,14 @@ export default function App() {
                               {member.isCoverOnly && (
                                 <span className="hidden sm:inline text-[8px] font-black text-sky-700 bg-sky-50 px-1 rounded">
                                   Cov
+                                </span>
+                              )}
+                              {stat?.isNlwBreach && (
+                                <span
+                                  className="text-[8px] font-black text-rose-700 bg-rose-50 border border-rose-200 px-1 rounded flex items-center gap-0.5"
+                                  title={`Implied rate £${stat.impliedActualHourlyRate.toFixed(2)}/hr is below UK NLW (£${payrollRates.nlwRate}/hr)`}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" /> NLW
                                 </span>
                               )}
                             </div>
@@ -2989,7 +3596,8 @@ export default function App() {
                           const isSsp = Boolean(shift?.isSsp);
                           const breakdown = getShiftHoursBreakdown(shift, breakRules, member.isSalaried);
                           const catConfig = getCategoryConfig(shift?.categoryId);
-                          const avail = member.availability ? member.availability[day.key] || 'FULL' : 'FULL';
+                          const dayAvail = normalizeDayAvailability(member.availability?.[day.key]);
+                          const overlayVis = getAvailabilityOverlayVisual(dayAvail);
 
                           return (
                             <td 
@@ -3011,14 +3619,19 @@ export default function App() {
                             >
                               {showAvailabilityOverlay && (
                                 <>
-                                  {avail === 'AM' && (
-                                    <div className="absolute inset-y-0 right-0 w-1/2 bg-rose-500/15 border-l border-dashed border-rose-300 pointer-events-none rounded-r-lg z-0" />
+                                  {overlayVis.overlay === 'FULL_OFF' && (
+                                    <div className="absolute inset-0 bg-rose-500/20 border border-rose-300 pointer-events-none rounded-lg z-0" />
                                   )}
-                                  {avail === 'PM' && (
+                                  {overlayVis.overlay === 'AM_UNAVAILABLE' && (
                                     <div className="absolute inset-y-0 left-0 w-1/2 bg-rose-500/15 border-r border-dashed border-rose-300 pointer-events-none rounded-l-lg z-0" />
                                   )}
-                                  {avail === 'NONE' && (
-                                    <div className="absolute inset-0 bg-rose-500/20 border border-rose-300 pointer-events-none rounded-lg z-0" />
+                                  {overlayVis.overlay === 'PM_UNAVAILABLE' && (
+                                    <div className="absolute inset-y-0 right-0 w-1/2 bg-rose-500/15 border-l border-dashed border-rose-300 pointer-events-none rounded-r-lg z-0" />
+                                  )}
+                                  {dayAvail.type === 'WINDOW' && isOff && !holiday && (
+                                    <div className="hidden md:block absolute bottom-1 right-1.5 text-[8px] font-extrabold text-amber-800/80 pointer-events-none z-0">
+                                      {format12Hour(dayAvail.start)}–{format12Hour(dayAvail.end)}
+                                    </div>
                                   )}
                                 </>
                               )}
@@ -3197,11 +3810,7 @@ export default function App() {
                         disabled={isPublished}
                         value={grossSales[day.key] || ''}
                         placeholder="0"
-                        onChange={(e) => {
-                          const updated = { ...grossSales, [day.key]: e.target.value };
-                          setGrossSales(updated);
-                          persistChanges(staff, updated, draftStatus);
-                        }}
+                        onChange={(e) => updateDailySales(day.key, e.target.value)}
                         className={`w-full text-center border rounded px-1 py-0.5 text-[11px] sm:text-xs font-bold ${
                           isPublished ? 'bg-slate-100 text-slate-500 cursor-not-allowed' : 'bg-white text-slate-900'
                         }`}
@@ -3230,7 +3839,7 @@ export default function App() {
                   </td>
                   {currentViewWeek.daysArray.map((day, idx) => {
                     const pct = calculations.dailyMetrics[day.key].labourPct;
-                    const isGood = pct <= 30;
+                    const isGood = pct <= calculations.targetPct;
                     return (
                       <td key={day.key} className={`p-1.5 sm:p-2.5 border-l border-slate-200/60 text-center ${idx === 6 ? 'rounded-br-xl' : ''}`}>
                         <span className={`inline-block px-1 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold ${
@@ -3272,7 +3881,7 @@ export default function App() {
                 £{calculations.totalWeeklyNetSales.toFixed(2)}
               </div>
               <div className="text-[10px] text-slate-400 font-medium mt-0.5">
-                Break-even @ 30%: <strong>£{calculations.breakEvenGrossSales.toFixed(0)} Gross</strong>
+                Break-even @ {calculations.targetPct}%: <strong>£{calculations.breakEvenGrossSales.toFixed(0)} Gross</strong>
               </div>
             </div>
 
@@ -3290,24 +3899,26 @@ export default function App() {
             </div>
 
             <div className={`p-2.5 sm:p-3 rounded-xl border ${
-              calculations.overallLabourPct <= 30 
+              calculations.overallLabourPct <= calculations.targetPct 
                 ? 'bg-emerald-50/70 border-emerald-200' 
                 : 'bg-rose-50/70 border-rose-200'
             }`}>
               <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-bold uppercase tracking-wider mb-1">
-                <span className={calculations.overallLabourPct <= 30 ? 'text-emerald-900' : 'text-rose-900'}>
+                <span className={calculations.overallLabourPct <= calculations.targetPct ? 'text-emerald-900' : 'text-rose-900'}>
                   Loaded Labour %
                 </span>
-                <TrendingUp className={`w-3.5 h-3.5 ${calculations.overallLabourPct <= 30 ? 'text-emerald-600' : 'text-rose-600'}`} />
+                <TrendingUp className={`w-3.5 h-3.5 ${calculations.overallLabourPct <= calculations.targetPct ? 'text-emerald-600' : 'text-rose-600'}`} />
               </div>
               <div className={`text-lg sm:text-xl font-black tracking-tight ${
-                calculations.overallLabourPct <= 30 ? 'text-emerald-950' : 'text-rose-950'
+                calculations.overallLabourPct <= calculations.targetPct ? 'text-emerald-950' : 'text-rose-950'
               }`}>
                 {calculations.overallLabourPct.toFixed(1)}%
               </div>
               <div className="text-[10px] font-semibold mt-0.5 flex items-center justify-between">
-                <span className={calculations.overallLabourPct <= 30 ? 'text-emerald-700' : 'text-rose-700'}>
-                  {calculations.overallLabourPct <= 30 ? '✓ Under 30%' : '⚠️ Over 30%'}
+                <span className={calculations.overallLabourPct <= calculations.targetPct ? 'text-emerald-700' : 'text-rose-700'}>
+                  {calculations.overallLabourPct <= calculations.targetPct
+                    ? `✓ Under ${calculations.targetPct}%`
+                    : `⚠️ Over ${calculations.targetPct}%`}
                 </span>
                 <span className="text-slate-600">
                   Margin: <strong>{calculations.achievedNetMarginPct.toFixed(1)}%</strong>
@@ -3346,7 +3957,7 @@ export default function App() {
                 Itemized Payroll Breakdown
               </span>
               <span className="hidden md:inline text-[11px] text-slate-500 font-medium">
-                Salaried & Cover Staff: <strong>0% Holiday Accrual</strong> • Cover NI above £96/wk
+                Operational management estimate • NLW Floor: £{Number(payrollRates.nlwRate).toFixed(2)}/hr
               </span>
             </div>
 
@@ -3379,6 +3990,14 @@ export default function App() {
                         {s.isCoverOnly && (
                           <span className="hidden md:inline text-[9px] font-black px-1.5 rounded bg-sky-50 text-sky-800">
                             Cover
+                          </span>
+                        )}
+                        {s.isNlwBreach && (
+                          <span
+                            className="text-[9px] font-black px-1.5 rounded bg-rose-100 text-rose-800"
+                            title={`Implied £${s.impliedActualHourlyRate.toFixed(2)}/hr is below £${Number(payrollRates.nlwRate).toFixed(2)}/hr NLW`}
+                          >
+                            NLW Alert (£{s.impliedActualHourlyRate.toFixed(2)}/h)
                           </span>
                         )}
                       </td>
@@ -3424,7 +4043,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* --- UNIFIED DOWNLOAD MODAL (PDF / EXCEL SLIDER TOGGLE) --- */}
+      {/* --- UNIFIED DOWNLOAD MODAL --- */}
       {showDownloadModal && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-6">
@@ -3526,7 +4145,7 @@ export default function App() {
                 </div>
                 <div>
                   <h2 className="font-extrabold text-slate-900 text-sm">{activeVenue.venue_name} Preferences</h2>
-                  <p className="text-[10px] text-slate-400 font-medium">Roster, PINs, Breaks, Categories, Presets & Holiday Rules</p>
+                  <p className="text-[10px] text-slate-400 font-medium">Roster, Skill Tiers, Availability, Shift Rules & Rates</p>
                 </div>
               </div>
               <button onClick={() => setShowSettings(false)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700">
@@ -3536,14 +4155,15 @@ export default function App() {
 
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl mb-4 text-[10px] sm:text-[11px] font-bold">
               {[
-                { id: 'STAFF', label: 'Roster & PINs' },
+                { id: 'STAFF', label: 'Roster & Roles' },
                 { id: 'COVER_POOL', label: `Cover (${coverPoolStaff.length})` },
+                { id: 'AVAILABILITY', label: `Availability${availabilityDirty ? ' *' : ''}` },
+                { id: 'CATEGORIES', label: `Categories${categoriesDirty ? ' *' : ''}` },
+                { id: 'PRESETS', label: `Presets${presetsDirty ? ' *' : ''}` },
+                { id: 'SHIFT_RULES', label: 'Shift Rules' },
                 { id: 'HOLIDAY_RULES', label: 'Holiday Rules' },
                 { id: 'BREAKS', label: 'Breaks' },
-                { id: 'AVAILABILITY', label: 'Avail' },
-                { id: 'CATEGORIES', label: 'Categories' },
-                { id: 'PRESETS', label: 'Presets' },
-                { id: 'BENCHMARKS', label: 'Targets' }
+                { id: 'BENCHMARKS', label: 'Targets & Rates' }
               ].map((t) => (
                 <button
                   key={t.id}
@@ -3598,7 +4218,7 @@ export default function App() {
                           type="text"
                           inputMode="numeric"
                           maxLength={4}
-                          placeholder="1234"
+                          placeholder="Auto / 1234"
                           value={newStaffPin}
                           onChange={(e) => setNewStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                           className="w-full bg-white border border-slate-200 rounded-xl p-2 font-mono font-bold text-slate-800"
@@ -3616,14 +4236,16 @@ export default function App() {
                         </select>
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Phone</label>
-                        <input
-                          type="text"
-                          placeholder="07..."
-                          value={newStaffPhone}
-                          onChange={(e) => setNewStaffPhone(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 text-slate-800"
-                        />
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Experience Tier</label>
+                        <select
+                          value={newStaffSkillTier}
+                          onChange={(e) => setNewStaffSkillTier(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                        >
+                          <option value="senior">Senior / Anchor</option>
+                          <option value="standard">Standard</option>
+                          <option value="trainee">Trainee / Junior</option>
+                        </select>
                       </div>
                     </div>
 
@@ -3636,7 +4258,18 @@ export default function App() {
                           onChange={(e) => setNewStaffIsSalaried(e.target.checked)}
                           className="rounded border-slate-300 text-purple-600"
                         />
-                        <span>Salaried (No holiday accrual)</span>
+                        <span>Salaried</span>
+                      </label>
+
+                      <label className="flex items-center gap-1.5 cursor-pointer font-bold text-[11px] text-amber-900">
+                        <input
+                          type="checkbox"
+                          checked={newStaffIsKeyholder}
+                          onChange={(e) => setNewStaffIsKeyholder(e.target.checked)}
+                          className="rounded border-slate-300 text-amber-600"
+                        />
+                        <KeyRound className="w-3 h-3 text-amber-600" />
+                        <span>Keyholder / Supervisor</span>
                       </label>
 
                       <label className="flex items-center gap-1.5 cursor-pointer font-bold text-[11px] text-purple-900">
@@ -3652,6 +4285,33 @@ export default function App() {
                         <span>Cover Pool Only</span>
                       </label>
                     </div>
+
+                    {categories.length > 0 && (
+                      <div className="p-2 bg-white border border-slate-200/70 rounded-xl mb-2.5">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
+                          Qualified Shift Categories (Leave unticked = Any)
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {categories.map((cat) => {
+                            const active = newStaffQualifiedCategories.includes(cat.id);
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => toggleNewStaffQualCategory(cat.id)}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                                  active
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {cat.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {!newStaffIsCoverOnly && newStaffIsSalaried ? (
                       <div className="grid grid-cols-2 gap-2 mb-2.5">
@@ -3742,28 +4402,53 @@ export default function App() {
                   <div className="space-y-2">
                     {venueStaffList.filter(s => !s.is_cover_only).map(member => {
                       const hasOverride = member.on_cost_pct !== null && member.on_cost_pct !== undefined;
+                      const hasHashedPin = Boolean(member.pin_hash || member.pin_code);
+                      const quals = Array.isArray(member.qualified_categories) ? member.qualified_categories : [];
                       return (
                         <div key={member.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-extrabold text-slate-900">{member.name}</span>
-                              {member.pin_code && (
-                                <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-900 text-white">
-                                  PIN {member.pin_code}
+                              {member.is_keyholder && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 flex items-center gap-0.5">
+                                  <KeyRound className="w-2.5 h-2.5" /> Keyholder
                                 </span>
                               )}
                               <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
-                                member.access_role === 'admin'
+                                member.skill_tier === 'senior'
                                   ? 'bg-purple-100 text-purple-900'
+                                  : member.skill_tier === 'trainee'
+                                  ? 'bg-amber-50 text-amber-800'
                                   : 'bg-slate-100 text-slate-600'
                               }`}>
-                                {member.access_role || 'user'}
+                                {member.skill_tier || 'standard'}
+                              </span>
+                              <span className={`text-[9px] font-mono font-black px-1.5 py-0.5 rounded ${
+                                hasHashedPin ? 'bg-slate-900 text-white' : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {hasHashedPin ? 'PIN ••••' : 'NO PIN'}
                               </span>
                               <span className="text-[9px] font-semibold text-slate-500">
                                 {member.is_salaried ? `£${Number(member.annual_salary).toLocaleString()}/yr` : `£${Number(member.rate).toFixed(2)}/hr`}
                                 {hasOverride ? ` • ${Number(member.on_cost_pct).toFixed(1)}%` : ''}
                               </span>
                             </div>
+                            {quals.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {quals.map((qid) => {
+                                  const catObj = categories.find((c) => c.id === qid);
+                                  if (!catObj) return null;
+                                  return (
+                                    <span
+                                      key={qid}
+                                      className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700"
+                                    >
+                                      {catObj.label}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
@@ -3793,7 +4478,7 @@ export default function App() {
                 <div className="space-y-3 text-xs">
                   {coverPoolStaff.length === 0 ? (
                     <div className="py-12 text-center text-xs text-slate-400">
-                      No cover staff yet. Add one in Roster & PINs and check "Cover Pool Only".
+                      No cover staff yet. Add one in Roster & Roles and check "Cover Pool Only".
                     </div>
                   ) : (
                     coverPoolStaff.map(cover => (
@@ -3821,6 +4506,514 @@ export default function App() {
                     ))
                   )}
                 </div>
+              )}
+
+              {settingsTab === 'AVAILABILITY' && (
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
+                    <span className="text-[11px] text-slate-600 font-medium">
+                      Set each worker's daily availability to <strong>All Day</strong>, <strong>Off</strong>, or a <strong>Start–End</strong> window.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSaveAllAvailabilityToDb}
+                      className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] flex items-center gap-1 shrink-0 transition ${
+                        availabilityDirty
+                          ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-xs'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{availabilityDirty ? 'Save Changes' : 'Save Availability'}</span>
+                    </button>
+                  </div>
+
+                  {venueStaffList.filter(s => !s.is_cover_only).length === 0 ? (
+                    <div className="py-12 text-center text-slate-400">No core staff added yet.</div>
+                  ) : (
+                    venueStaffList.filter(s => !s.is_cover_only).map(member => {
+                      const weekAvail = normalizeWeekAvailability(member.availability);
+                      return (
+                        <div key={member.id} className="p-3 bg-white border border-slate-200/80 rounded-2xl space-y-2">
+                          <div className="font-extrabold text-slate-900 text-xs">{member.name}</div>
+                          <div className="divide-y divide-slate-100">
+                            {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => {
+                              const cur = weekAvail[day];
+                              return (
+                                <div key={day} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                  <span className="w-10 text-[10px] font-black uppercase text-slate-500">
+                                    {day}
+                                  </span>
+
+                                  <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[10px] font-extrabold">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateStaffDayAvailability(member.id, day, { type: 'ALL_DAY' })}
+                                      className={`px-2 py-1 rounded-md transition ${
+                                        cur.type === 'ALL_DAY'
+                                          ? 'bg-emerald-600 text-white shadow-2xs'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      All Day
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateStaffDayAvailability(member.id, day, { type: 'WINDOW' })}
+                                      className={`px-2 py-1 rounded-md transition ${
+                                        cur.type === 'WINDOW'
+                                          ? 'bg-purple-600 text-white shadow-2xs'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Set Hours
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateStaffDayAvailability(member.id, day, { type: 'OFF' })}
+                                      className={`px-2 py-1 rounded-md transition ${
+                                        cur.type === 'OFF'
+                                          ? 'bg-rose-600 text-white shadow-2xs'
+                                          : 'text-slate-600 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      Off
+                                    </button>
+                                  </div>
+
+                                  {cur.type === 'WINDOW' ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="time"
+                                        value={cur.start || '12:00'}
+                                        onChange={(e) =>
+                                          handleUpdateStaffDayAvailability(member.id, day, { start: e.target.value })
+                                        }
+                                        className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-900"
+                                      />
+                                      <span className="text-slate-400 font-bold">–</span>
+                                      <input
+                                        type="time"
+                                        value={cur.end || '01:00'}
+                                        onChange={(e) =>
+                                          handleUpdateStaffDayAvailability(member.id, day, { end: e.target.value })
+                                        }
+                                        className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-900"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      {cur.type === 'ALL_DAY' ? 'Available all day' : 'Unavailable'}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+
+                  {venueStaffList.filter(s => !s.is_cover_only).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSaveAllAvailabilityToDb}
+                      className={`w-full py-2.5 font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
+                        availabilityDirty
+                          ? 'bg-purple-600 hover:bg-purple-700 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Save Availability</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {settingsTab === 'CATEGORIES' && (
+                <div className="space-y-4 text-xs">
+                  <form onSubmit={handleAddCategory} className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-end gap-2">
+                    <div className="flex-1">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category Name</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. Opens, Closes, Swings, Delivery, Admin..."
+                        value={newCatLabel}
+                        onChange={(e) => setNewCatLabel(e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
+                      />
+                    </div>
+                    <input
+                      type="color"
+                      value={newCatColor}
+                      onChange={(e) => setNewCatColor(e.target.value)}
+                      className="h-9 w-11 rounded cursor-pointer border border-slate-200"
+                    />
+                    <button type="submit" className="px-3.5 py-2 bg-slate-800 text-white font-bold rounded-xl">
+                      Add
+                    </button>
+                  </form>
+
+                  {categories.length === 0 ? (
+                    <div className="py-10 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                      No custom categories configured. Shifts use the pale-blue Default style unless you add and save your own.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {categories.map(cat => {
+                        const isEditing = editingCategoryId === cat.id;
+                        return (
+                          <div key={cat.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
+                            {isEditing ? (
+                              <div className="flex items-center gap-2 flex-1 mr-2">
+                                <input
+                                  type="color"
+                                  value={editCategoryColor}
+                                  onChange={(e) => setEditCategoryColor(e.target.value)}
+                                  className="h-7 w-9 rounded cursor-pointer"
+                                />
+                                <input
+                                  type="text"
+                                  value={editCategoryLabel}
+                                  onChange={(e) => setEditCategoryLabel(e.target.value)}
+                                  className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-1.5 font-bold"
+                                />
+                                <button type="button" onClick={() => handleSaveEditCategory(cat.id)} className="p-1.5 bg-emerald-600 text-white rounded-lg">
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button type="button" onClick={() => setEditingCategoryId(null)} className="p-1.5 bg-slate-100 text-slate-600 rounded-lg">
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-2">
+                                  <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: cat.color }} />
+                                  <span className="font-extrabold text-slate-900">{cat.label}</span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button type="button" onClick={() => handleStartEditCategory(cat)} className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg">
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button type="button" onClick={() => handleRemoveCategory(cat.id)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSaveCategoriesToDb}
+                    className={`w-full py-2.5 font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
+                      categoriesDirty
+                        ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-sm'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{categoriesDirty ? 'Save Category Changes' : 'Save Categories'}</span>
+                  </button>
+                </div>
+              )}
+
+              {settingsTab === 'PRESETS' && (
+                <div className="space-y-4 text-xs">
+                  <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-extrabold text-purple-950 block">Shift Card Display</span>
+                      <span className="text-[11px] text-purple-800">Show shift times or label name.</span>
+                    </div>
+                    <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-purple-200 shrink-0 font-bold">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleShiftDisplayMode('TIME')}
+                        className={`px-2 py-1 rounded-lg text-[10px] ${
+                          shiftDisplayMode === 'TIME' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        Time
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleShiftDisplayMode('LABEL')}
+                        className={`px-2 py-1 rounded-lg text-[10px] ${
+                          shiftDisplayMode === 'LABEL' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        Label
+                      </button>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleAddPreset} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="sm:col-span-2">
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Shift Label</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Open 10-6 / Close"
+                          value={newPresetLabel}
+                          onChange={(e) => setNewPresetLabel(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Day</label>
+                        <select
+                          value={presetDayTarget}
+                          onChange={(e) => setPresetDayTarget(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
+                        >
+                          <option value="default">Default</option>
+                          <option value="mon">Mon</option>
+                          <option value="tue">Tue</option>
+                          <option value="wed">Wed</option>
+                          <option value="thu">Thu</option>
+                          <option value="fri">Fri</option>
+                          <option value="sat">Sat</option>
+                          <option value="sun">Sun</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category</label>
+                      <select
+                        value={newPresetCategory}
+                        onChange={(e) => setNewPresetCategory(e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-semibold"
+                      >
+                        <option value="DEFAULT">Default (Pale Blue)</option>
+                        {categories.map(c => (
+                          <option key={c.id} value={c.id}>{c.label}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <QuickTimePad label="Start" value24={newPresetStart} onChange24={setNewPresetStart} />
+                      <QuickTimePad label="End" value24={newPresetEnd} onChange24={setNewPresetEnd} />
+                    </div>
+
+                    <button type="submit" className="w-full py-2 bg-slate-800 text-white font-bold rounded-xl">
+                      Add Preset to List
+                    </button>
+                  </form>
+
+                  {Object.values(presetsByDay).every((arr) => !arr || arr.length === 0) ? (
+                    <div className="py-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                      No custom presets configured for this venue yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {Object.keys(presetsByDay).map(dayKey => {
+                        const list = presetsByDay[dayKey] || [];
+                        if (list.length === 0) return null;
+                        return (
+                          <div key={dayKey} className="p-2.5 bg-white border border-slate-200/80 rounded-xl">
+                            <span className="font-extrabold text-slate-900 uppercase text-[10px] block mb-1.5">
+                              {dayKey}
+                            </span>
+                            <div className="space-y-1">
+                              {list.map((p, idx) => {
+                                const cat = getCategoryConfig(p.categoryId);
+                                return (
+                                  <div key={idx} className="p-1.5 bg-slate-50 border border-slate-200/60 rounded-lg flex items-center justify-between text-xs">
+                                    <div className="flex items-center gap-2 truncate">
+                                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
+                                      <span className="font-bold text-slate-800 truncate">{p.label}</span>
+                                      {p.start && p.end && (
+                                        <span className="text-[10px] text-slate-400 shrink-0">
+                                          ({format12Hour(p.start)}–{format12Hour(p.end)})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <button type="button" onClick={() => handleRemovePreset(dayKey, idx)} className="p-1 text-slate-400 hover:text-rose-600">
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSavePresetsToDb}
+                    className={`w-full py-2.5 font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
+                      presetsDirty
+                        ? 'bg-purple-600 hover:bg-purple-700 text-white shadow-sm'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{presetsDirty ? 'Save Preset Changes' : 'Save Presets'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* --- SHIFT & OPENING RULES TAB --- */}
+              {settingsTab === 'SHIFT_RULES' && (
+                <form onSubmit={handleSaveShiftRulesToDb} className="space-y-4 text-xs">
+                  <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-2xl">
+                    <span className="font-extrabold text-purple-950 block">Venue Shift & Fatigue Guardrails</span>
+                    <span className="text-[11px] text-purple-800">
+                      Controls weekly shift limits, consecutive working days across week boundaries, turnaround rest, and operating hours.
+                    </span>
+                  </div>
+
+                  <div className="p-3 bg-white border border-slate-200/80 rounded-xl space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Max Shifts / Wk</label>
+                        <select
+                          value={shiftRules.maxShiftsPerWeek}
+                          onChange={(e) => setShiftRules({ ...shiftRules, maxShiftsPerWeek: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        >
+                          <option value={5}>5 Shifts</option>
+                          <option value={6}>6 Shifts (Peak)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Max Consecutive Days</label>
+                        <select
+                          value={shiftRules.maxConsecutiveDays ?? 6}
+                          onChange={(e) => setShiftRules({ ...shiftRules, maxConsecutiveDays: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        >
+                          <option value={5}>5 Days Max</option>
+                          <option value={6}>6 Days Max</option>
+                          <option value={7}>7 Days Max</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Min Rest Gap (h)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="6"
+                          max="24"
+                          required
+                          value={shiftRules.minRestHours}
+                          onChange={(e) => setShiftRules({ ...shiftRules, minRestHours: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Shortest Shift (h)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="1"
+                          max="12"
+                          required
+                          value={shiftRules.minShiftHours}
+                          onChange={(e) => setShiftRules({ ...shiftRules, minShiftHours: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">Longest Shift (h)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="4"
+                          max="16"
+                          required
+                          value={shiftRules.maxShiftHours}
+                          onChange={(e) => setShiftRules({ ...shiftRules, maxShiftHours: Number(e.target.value) })}
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900 block">Prefer 2 Consecutive Days Off (Full-Time)</span>
+                        <span className="text-[10px] text-slate-500">
+                          Groups full-time off days together (e.g. Mon + Tue) instead of splitting them.
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={shiftRules.preferConsecutiveDaysOff !== false}
+                        onChange={(e) =>
+                          setShiftRules({ ...shiftRules, preferConsecutiveDaysOff: e.target.checked })
+                        }
+                        className="rounded border-slate-300 text-purple-600"
+                      />
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="font-bold text-slate-900 block">Venue Operating Hours (Open / Close)</span>
+                          <span className="text-[10px] text-slate-500">Used for 15-min coverage gap detection & shift bounds.</span>
+                        </div>
+                        <label className="flex items-center gap-1.5 cursor-pointer font-bold text-[11px] text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(shiftRules.enforceOpeningBounds)}
+                            onChange={(e) =>
+                              setShiftRules({ ...shiftRules, enforceOpeningBounds: e.target.checked })
+                            }
+                            className="rounded border-slate-300 text-purple-600"
+                          />
+                          <span>Enforce Bounds</span>
+                        </label>
+                      </div>
+
+                      <div className="divide-y divide-slate-100">
+                        {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((day) => {
+                          const hrs = shiftRules.openingHours?.[day] || { open: '10:00', close: '00:00' };
+                          return (
+                            <div key={day} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="w-12 text-[10px] font-black uppercase text-slate-500">{day}</span>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="time"
+                                  value={hrs.open}
+                                  onChange={(e) => handleUpdateOpeningHours(day, 'open', e.target.value)}
+                                  className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-900"
+                                />
+                                <span className="text-slate-400 font-bold">–</span>
+                                <input
+                                  type="time"
+                                  value={hrs.close}
+                                  onChange={(e) => handleUpdateOpeningHours(day, 'close', e.target.value)}
+                                  className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-900"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Shift Rules</span>
+                  </button>
+                </form>
               )}
 
               {settingsTab === 'HOLIDAY_RULES' && (
@@ -3993,274 +5186,121 @@ export default function App() {
                 </div>
               )}
 
-              {settingsTab === 'AVAILABILITY' && (
-                <div className="space-y-3 text-xs">
-                  {venueStaffList.filter(s => !s.is_cover_only).length === 0 ? (
-                    <div className="py-12 text-center text-slate-400">No core staff added yet.</div>
-                  ) : (
-                    venueStaffList.filter(s => !s.is_cover_only).map(member => (
-                      <div key={member.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl">
-                        <div className="font-extrabold text-slate-900 text-xs mb-1.5">{member.name}</div>
-                        <div className="grid grid-cols-7 gap-1">
-                          {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => {
-                            const cur = member.availability ? member.availability[day] || 'FULL' : 'FULL';
-                            return (
-                              <div key={day} className="text-center p-1 bg-slate-50 rounded border border-slate-200">
-                                <span className="text-[8px] font-black uppercase text-slate-400 block">{day}</span>
-                                <select
-                                  value={cur}
-                                  onChange={(e) => handleUpdateAvailability(member.id, day, e.target.value)}
-                                  className="w-full text-[9px] font-bold rounded bg-white text-slate-700"
-                                >
-                                  <option value="FULL">FULL</option>
-                                  <option value="AM">AM</option>
-                                  <option value="PM">PM</option>
-                                  <option value="NONE">OFF</option>
-                                </select>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {settingsTab === 'CATEGORIES' && (
-                <div className="space-y-4 text-xs">
-                  <form onSubmit={handleAddCategory} className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-end gap-2">
-                    <div className="flex-1">
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category Name</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Add category..."
-                        value={newCatLabel}
-                        onChange={(e) => setNewCatLabel(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold text-slate-800"
-                      />
-                    </div>
-                    <input
-                      type="color"
-                      value={newCatColor}
-                      onChange={(e) => setNewCatColor(e.target.value)}
-                      className="h-9 w-11 rounded cursor-pointer border border-slate-200"
-                    />
-                    <button type="submit" className="px-3.5 py-2 bg-slate-900 text-white font-bold rounded-xl">
-                      Add
-                    </button>
-                  </form>
-
-                  {categories.length === 0 ? (
-                    <div className="py-10 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
-                      Using single pale-blue Default style until you add custom categories.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {categories.map(cat => {
-                        const isEditing = editingCategoryId === cat.id;
-                        return (
-                          <div key={cat.id} className="p-2.5 bg-white border border-slate-200/80 rounded-xl flex items-center justify-between">
-                            {isEditing ? (
-                              <div className="flex items-center gap-2 flex-1 mr-2">
-                                <input
-                                  type="color"
-                                  value={editCategoryColor}
-                                  onChange={(e) => setEditCategoryColor(e.target.value)}
-                                  className="h-7 w-9 rounded cursor-pointer"
-                                />
-                                <input
-                                  type="text"
-                                  value={editCategoryLabel}
-                                  onChange={(e) => setEditCategoryLabel(e.target.value)}
-                                  className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-1.5 font-bold"
-                                />
-                                <button onClick={() => handleSaveEditCategory(cat.id)} className="p-1.5 bg-emerald-600 text-white rounded-lg">
-                                  <Check className="w-3.5 h-3.5" />
-                                </button>
-                                <button onClick={() => setEditingCategoryId(null)} className="p-1.5 bg-slate-100 text-slate-600 rounded-lg">
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <div className="flex items-center gap-2">
-                                  <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: cat.color }} />
-                                  <span className="font-extrabold text-slate-900">{cat.label}</span>
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <button onClick={() => handleStartEditCategory(cat)} className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg">
-                                    <Edit2 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button onClick={() => handleRemoveCategory(cat.id)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {settingsTab === 'PRESETS' && (
+              {settingsTab === 'BENCHMARKS' && (
                 <div className="space-y-4 text-xs">
                   <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl flex items-center justify-between gap-2">
                     <div>
-                      <span className="font-extrabold text-purple-950 block">Shift Card Display</span>
-                      <span className="text-[11px] text-purple-800">Show shift times or label name.</span>
+                      <span className="font-extrabold text-purple-950 block">Venue Target Loaded Labour %</span>
+                      <span className="text-[11px] text-purple-800">
+                        Sets the green/red ceiling across KPI cards, daily pills, and AI draft checks.
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-purple-200 shrink-0 font-bold">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleShiftDisplayMode('TIME')}
-                        className={`px-2 py-1 rounded-lg text-[10px] ${
-                          shiftDisplayMode === 'TIME' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                        }`}
-                      >
-                        Time
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleShiftDisplayMode('LABEL')}
-                        className={`px-2 py-1 rounded-lg text-[10px] ${
-                          shiftDisplayMode === 'LABEL' ? 'bg-slate-900 text-white' : 'text-slate-600'
-                        }`}
-                      >
-                        Label
-                      </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="5"
+                        max="80"
+                        value={targetLabourPct}
+                        onChange={(e) => setTargetLabourPct(Number(e.target.value))}
+                        className="w-20 text-right bg-white border border-purple-300 rounded-xl p-2 font-black text-purple-950"
+                      />
+                      <span className="font-extrabold text-purple-900">%</span>
                     </div>
                   </div>
 
-                  <form onSubmit={handleAddPreset} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div className="sm:col-span-2">
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Shift Label</label>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-500 uppercase block mb-2">Daily Hours & Headcount Targets</span>
+                    <div className="grid grid-cols-7 gap-1 mb-3">
+                      {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => (
+                        <div key={day} className="p-1.5 bg-slate-50 border border-slate-200/80 rounded-xl text-center">
+                          <span className="text-[9px] font-black uppercase text-slate-500 block mb-1">{day}</span>
+                          <div className="mb-1">
+                            <label className="text-[8px] text-slate-400 block">Hrs</label>
+                            <input
+                              type="number"
+                              value={benchmarks.hours[day] ?? 0}
+                              onChange={(e) => handleBenchmarkHourChange(day, e.target.value)}
+                              className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[8px] text-slate-400 block">Staff</label>
+                            <input
+                              type="number"
+                              value={benchmarks.staffCount[day] ?? 0}
+                              onChange={(e) => handleBenchmarkStaffChange(day, e.target.value)}
+                              className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="p-3 bg-slate-50 border border-slate-200/80 rounded-xl space-y-2.5">
+                    <span className="text-[10px] font-bold text-slate-600 uppercase block">
+                      UK Payroll Rates & National Living Wage Floor
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[9px] font-bold text-slate-400 uppercase block mb-0.5">NLW Floor (£/hr)</label>
                         <input
-                          type="text"
-                          required
-                          placeholder="e.g. Prep / Close"
-                          value={newPresetLabel}
-                          onChange={(e) => setNewPresetLabel(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
+                          type="number"
+                          step="0.01"
+                          value={payrollRates.nlwRate}
+                          onChange={(e) => setPayrollRates({ ...payrollRates, nlwRate: Number(e.target.value) })}
+                          className="w-full bg-white border border-slate-200 rounded-lg p-1.5 font-bold"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Day</label>
-                        <select
-                          value={presetDayTarget}
-                          onChange={(e) => setPresetDayTarget(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl p-2 font-bold"
-                        >
-                          <option value="default">Default</option>
-                          <option value="mon">Mon</option>
-                          <option value="tue">Tue</option>
-                          <option value="wed">Wed</option>
-                          <option value="thu">Thu</option>
-                          <option value="fri">Fri</option>
-                          <option value="sat">Sat</option>
-                          <option value="sun">Sun</option>
-                        </select>
+                        <label className="text-[9px] font-bold text-slate-400 uppercase block mb-0.5">ER NI Rate (%)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={payrollRates.erNiRate}
+                          onChange={(e) => setPayrollRates({ ...payrollRates, erNiRate: Number(e.target.value) })}
+                          className="w-full bg-white border border-slate-200 rounded-lg p-1.5 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-bold text-slate-400 uppercase block mb-0.5">NI Wkly Threshold (£)</label>
+                        <input
+                          type="number"
+                          step="1"
+                          value={payrollRates.erNiWeeklyThreshold}
+                          onChange={(e) => setPayrollRates({ ...payrollRates, erNiWeeklyThreshold: Number(e.target.value) })}
+                          className="w-full bg-white border border-slate-200 rounded-lg p-1.5 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-bold text-slate-400 uppercase block mb-0.5">Pension (%)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={payrollRates.pensionRate}
+                          onChange={(e) => setPayrollRates({ ...payrollRates, pensionRate: Number(e.target.value) })}
+                          className="w-full bg-white border border-slate-200 rounded-lg p-1.5 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-bold text-slate-400 uppercase block mb-0.5">Hol Accrual (%)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={payrollRates.holidayAccrualRate}
+                          onChange={(e) => setPayrollRates({ ...payrollRates, holidayAccrualRate: Number(e.target.value) })}
+                          className="w-full bg-white border border-slate-200 rounded-lg p-1.5 font-bold"
+                        />
                       </div>
                     </div>
-
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Category</label>
-                      <select
-                        value={newPresetCategory}
-                        onChange={(e) => setNewPresetCategory(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl p-2 font-semibold"
-                      >
-                        <option value="DEFAULT">Default (Pale Blue)</option>
-                        {categories.map(c => (
-                          <option key={c.id} value={c.id}>{c.label}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <QuickTimePad label="Start" value24={newPresetStart} onChange24={setNewPresetStart} />
-                      <QuickTimePad label="End" value24={newPresetEnd} onChange24={setNewPresetEnd} />
-                    </div>
-
-                    <button type="submit" className="w-full py-2 bg-slate-900 text-white font-bold rounded-xl">
-                      Add Preset
-                    </button>
-                  </form>
-
-                  <div className="space-y-2">
-                    {Object.keys(presetsByDay).map(dayKey => {
-                      const list = presetsByDay[dayKey] || [];
-                      if (list.length === 0) return null;
-                      return (
-                        <div key={dayKey} className="p-2.5 bg-white border border-slate-200/80 rounded-xl">
-                          <span className="font-extrabold text-slate-900 uppercase text-[10px] block mb-1.5">
-                            {dayKey}
-                          </span>
-                          <div className="space-y-1">
-                            {list.map((p, idx) => {
-                              const cat = getCategoryConfig(p.categoryId);
-                              return (
-                                <div key={idx} className="p-1.5 bg-slate-50 border border-slate-200/60 rounded-lg flex items-center justify-between text-xs">
-                                  <div className="flex items-center gap-2 truncate">
-                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: cat.color }} />
-                                    <span className="font-bold text-slate-800 truncate">{p.label}</span>
-                                    {p.start && p.end && (
-                                      <span className="text-[10px] text-slate-400 shrink-0">
-                                        ({format12Hour(p.start)}–{format12Hour(p.end)})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <button onClick={() => handleRemovePreset(dayKey, idx)} className="p-1 text-slate-400 hover:text-rose-600">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
                   </div>
-                </div>
-              )}
 
-              {settingsTab === 'BENCHMARKS' && (
-                <div className="space-y-4 text-xs">
-                  <div className="grid grid-cols-7 gap-1 mb-3">
-                    {['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map(day => (
-                      <div key={day} className="p-1.5 bg-slate-50 border border-slate-200/80 rounded-xl text-center">
-                        <span className="text-[9px] font-black uppercase text-slate-500 block mb-1">{day}</span>
-                        <div className="mb-1">
-                          <label className="text-[8px] text-slate-400 block">Hrs</label>
-                          <input
-                            type="number"
-                            value={benchmarks.hours[day] ?? 0}
-                            onChange={(e) => handleBenchmarkHourChange(day, e.target.value)}
-                            className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[8px] text-slate-400 block">Staff</label>
-                          <input
-                            type="number"
-                            value={benchmarks.staffCount[day] ?? 0}
-                            onChange={(e) => handleBenchmarkStaffChange(day, e.target.value)}
-                            className="w-full text-center bg-white border border-slate-200 rounded p-0.5 text-[11px] font-bold"
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
                   <button
                     onClick={handleSaveBenchmarksToDb}
                     className="w-full py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition"
                   >
-                    Save Targets
+                    Save Targets, Labour % & Rates
                   </button>
                 </div>
               )}
@@ -4272,7 +5312,7 @@ export default function App() {
       {/* --- EDIT STAFF MODAL --- */}
       {editingStaffMember && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-5 sm:p-6">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md p-5 sm:p-6 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div>
                 <span className="text-[10px] uppercase font-bold text-slate-400">Edit Staff</span>
@@ -4284,7 +5324,7 @@ export default function App() {
             </div>
 
             <form onSubmit={handleSaveEditStaff} className="space-y-3 text-xs">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Name</label>
                   <input
@@ -4296,18 +5336,19 @@ export default function App() {
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">4-Digit PIN</label>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">New PIN (Opt)</label>
                   <input
                     type="text"
                     inputMode="numeric"
                     maxLength={4}
+                    placeholder="••••"
                     value={editStaffPin}
                     onChange={(e) => setEditStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-mono font-bold"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Role</label>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">PIN Role</label>
                   <select
                     value={editStaffRole}
                     onChange={(e) => setEditStaffRole(e.target.value)}
@@ -4317,10 +5358,22 @@ export default function App() {
                     <option value="admin">Admin</option>
                   </select>
                 </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Experience</label>
+                  <select
+                    value={editStaffSkillTier}
+                    onChange={(e) => setEditStaffSkillTier(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 font-bold"
+                  >
+                    <option value="senior">Senior</option>
+                    <option value="standard">Standard</option>
+                    <option value="trainee">Trainee</option>
+                  </select>
+                </div>
               </div>
 
-              {!editingStaffMember.is_cover_only && (
-                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                {!editingStaffMember.is_cover_only && (
                   <label className="flex items-center gap-2 cursor-pointer font-bold text-xs text-slate-800">
                     <input
                       type="checkbox"
@@ -4328,8 +5381,46 @@ export default function App() {
                       onChange={(e) => setEditStaffIsSalaried(e.target.checked)}
                       className="rounded border-slate-300 text-purple-600"
                     />
-                    <span>Salaried (No holiday accrual)</span>
+                    <span>Salaried</span>
                   </label>
+                )}
+
+                <label className="flex items-center gap-1.5 cursor-pointer font-bold text-xs text-amber-900">
+                  <input
+                    type="checkbox"
+                    checked={editStaffIsKeyholder}
+                    onChange={(e) => setEditStaffIsKeyholder(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-600"
+                  />
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Keyholder / Supervisor</span>
+                </label>
+              </div>
+
+              {categories.length > 0 && (
+                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
+                    Qualified Shift Categories (Leave unticked = Any)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {categories.map((cat) => {
+                      const active = editStaffQualifiedCategories.includes(cat.id);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => toggleEditStaffQualCategory(cat.id)}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {cat.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -4656,7 +5747,7 @@ export default function App() {
         </div>
       )}
 
-      {/* --- SHIFT SELECTOR WITH BAKED-IN TOP BUTTONS & 15-MIN / AM-PM PAD --- */}
+      {/* --- SHIFT SELECTOR WITH QUICK COVER FINDER & 15-MIN / AM-PM PAD --- */}
       {activeCell && !isPublished && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-4 max-h-[92vh] overflow-y-auto">
@@ -4672,7 +5763,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* 4 Baked-In Quick Buttons Up Top */}
             <div className="mb-3">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
                 Quick Status
@@ -4710,7 +5800,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Configured Custom Presets Only (Never Re-Seeded) */}
             {activeCellPresets.length > 0 && (
               <div className="mb-3">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
@@ -4761,9 +5850,56 @@ export default function App() {
                 Apply Shift ({format12Hour(customStart)} – {format12Hour(customEnd)})
               </button>
             </div>
+
+            {/* One-Tap Sick-Call Cover Finder */}
+            {coverCandidatesForActiveCell.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-slate-100">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 mb-1.5">
+                  <UserCheck className="w-3 h-3 text-emerald-600" />
+                  <span>Quick Cover Available ({format12Hour(coverCandidatesForActiveCell[0].shiftToCover.start)}–{format12Hour(coverCandidatesForActiveCell[0].shiftToCover.end)})</span>
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {coverCandidatesForActiveCell.slice(0, 6).map((cand) => (
+                    <button
+                      key={cand.member.id}
+                      type="button"
+                      onClick={() => handleAssignCoverForActiveCell(cand)}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-950 font-bold text-[11px] flex items-center gap-1 transition"
+                    >
+                      <span>{cand.member.name}</span>
+                      {cand.member.is_cover_only && (
+                        <span className="text-[9px] font-black uppercase px-1 rounded bg-sky-100 text-sky-800">
+                          Pool
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* --- AI ROTA HELPER DRAWER --- */}
+      <RotaAiAssistant
+        isOpen={showAiHelper}
+        onClose={() => setShowAiHelper(false)}
+        venueId={venueId}
+        currentViewWeek={currentViewWeek}
+        activeMode={activeMode}
+        isPublished={isPublished}
+        staff={staff}
+        categories={categories}
+        presetsByDay={presetsByDay}
+        grossSales={grossSales}
+        targetLabourPct={targetLabourPct}
+        shiftRules={shiftRules}
+        holidayRequests={holidayRequests}
+        lockedDates={lockedDates}
+        onUpdateSales={updateDailySales}
+        onApplyDraftRota={handleApplyAiDraft}
+      />
     </div>
   );
 }

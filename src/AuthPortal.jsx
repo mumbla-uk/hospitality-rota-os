@@ -1,19 +1,21 @@
 import React, { useState } from 'react';
-import { Building2, KeyRound, Mail, User, LogIn, UserPlus, AlertCircle, ShieldCheck } from 'lucide-react';
+import { Building2, KeyRound, Mail, User, LogIn, UserPlus, AlertCircle, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { supabase } from './supabase';
 
 export default function AuthPortal({ onAuthenticated }) {
-  const [mode, setMode] = useState('LOGIN'); // 'LOGIN' | 'SIGNUP'
-  const [identifier, setIdentifier] = useState(''); // email or username
+  const [mode, setMode] = useState('LOGIN'); // 'LOGIN' | 'SIGNUP' | 'RESET'
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
 
-  // Sign up fields
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [venueName, setVenueName] = useState('');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
+
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSent, setResetSent] = useState(false);
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -82,6 +84,28 @@ export default function AuthPortal({ onAuthenticated }) {
     } catch (err) {
       console.error(err);
       setError('Unable to sign in right now. Check your connection.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!supabase || !resetEmail.trim()) return;
+
+    setLoading(true);
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(resetEmail.trim().toLowerCase(), {
+        redirectTo: window.location.origin
+      });
+      if (resetErr) {
+        setError(resetErr.message);
+      } else {
+        setResetSent(true);
+      }
+    } catch {
+      setError('Unable to send password reset email.');
     } finally {
       setLoading(false);
     }
@@ -181,6 +205,13 @@ export default function AuthPortal({ onAuthenticated }) {
           allowConsecutiveWeekends: false,
           leadTimeShortDays: 7,
           leadTimeLongDays: 14
+        },
+        payroll_rates: {
+          nlwRate: 12.21,
+          erNiRate: 15.0,
+          erNiWeeklyThreshold: 96.0,
+          pensionRate: 3.0,
+          holidayAccrualRate: 12.07
         }
       });
 
@@ -209,9 +240,9 @@ export default function AuthPortal({ onAuthenticated }) {
         <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-5 text-xs font-bold">
           <button
             type="button"
-            onClick={() => { setMode('LOGIN'); setError(''); }}
+            onClick={() => { setMode('LOGIN'); setError(''); setResetSent(false); }}
             className={`py-2 rounded-lg transition flex items-center justify-center gap-1.5 ${
-              mode === 'LOGIN' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+              mode === 'LOGIN' || mode === 'RESET' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <LogIn className="w-3.5 h-3.5" />
@@ -237,7 +268,47 @@ export default function AuthPortal({ onAuthenticated }) {
           </div>
         )}
 
-        {mode === 'LOGIN' ? (
+        {mode === 'RESET' ? (
+          <form onSubmit={handlePasswordReset} className="space-y-3.5 text-xs">
+            {resetSent ? (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-emerald-800">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>Password reset link sent. Check your inbox.</span>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Account Email</label>
+                  <div className="relative">
+                    <input
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="you@venue.co.uk"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl py-2.5 pl-9 pr-3 font-bold text-slate-800"
+                    />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs transition"
+                >
+                  {loading ? 'Sending...' : 'Send Reset Link'}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => { setMode('LOGIN'); setError(''); }}
+              className="w-full text-center text-[11px] font-bold text-slate-500 hover:text-slate-900 pt-1"
+            >
+              ← Back to Sign In
+            </button>
+          </form>
+        ) : mode === 'LOGIN' ? (
           <form onSubmit={handleLogin} className="space-y-3.5 text-xs">
             <div>
               <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Username or Email</label>
@@ -256,7 +327,16 @@ export default function AuthPortal({ onAuthenticated }) {
             </div>
 
             <div>
-              <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Password</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase">Password</label>
+                <button
+                  type="button"
+                  onClick={() => { setMode('RESET'); setError(''); }}
+                  className="text-[10px] font-bold text-purple-600 hover:text-purple-800"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <div className="relative">
                 <input
                   type="password"

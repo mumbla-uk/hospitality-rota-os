@@ -29,6 +29,18 @@ const BLANK_SALES = { mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 };
 const MINUTE_STEPS = ['00', '15', '30', '45'];
 const HOURS_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
+function toLocalISODate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalDate(isoStr) {
+  const [y, m, d] = isoStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
 function timeTo24h(hour12, minuteStr, period) {
   let h = Number(hour12) % 12;
   if (period === 'PM') h += 12;
@@ -50,8 +62,8 @@ function parse24hToParts(timeStr) {
 }
 
 function getISOWeekDetails(dateObj) {
-  const target = new Date(dateObj.valueOf());
-  const dayNr = (dateObj.getDay() + 6) % 7;
+  const target = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  const dayNr = (target.getDay() + 6) % 7;
   target.setDate(target.getDate() - dayNr + 3);
   const firstThursday = target.valueOf();
   target.setMonth(0, 1);
@@ -59,20 +71,19 @@ function getISOWeekDetails(dateObj) {
   const weekNum = 1 + Math.ceil((firstThursday - target) / 604800000);
   const year = new Date(firstThursday).getFullYear();
 
-  const monDate = new Date(dateObj);
+  const monDate = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
   const day = monDate.getDay();
   const diff = monDate.getDate() - day + (day === 0 ? -6 : 1);
   monDate.setDate(diff);
 
   const daysArray = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((key, index) => {
-    const d = new Date(monDate);
-    d.setDate(monDate.getDate() + index);
+    const d = new Date(monDate.getFullYear(), monDate.getMonth(), monDate.getDate() + index);
     return {
       key,
       label: key.toUpperCase(),
       date: String(d.getDate()).padStart(2, '0'),
       month: d.toLocaleString('en-GB', { month: 'short' }),
-      isoDate: d.toISOString().split('T')[0]
+      isoDate: toLocalISODate(d)
     };
   });
 
@@ -89,7 +100,7 @@ const format12Hour = (timeStr) => {
 };
 
 const getRawShiftHours = (shift) => {
-  if (!shift || shift.isOff || shift.isHoliday || shift.isPaidHoliday || shift.isGhost || !shift.start || !shift.end) return 0;
+  if (!shift || shift.isOff || shift.isHoliday || shift.isPaidHoliday || shift.isUnpaidLeave || shift.isSsp || shift.isGhost || !shift.start || !shift.end) return 0;
   const [sH, sM] = shift.start.split(':').map(Number);
   const [eH, eM] = shift.end.split(':').map(Number);
   let startM = sH * 60 + sM;
@@ -205,7 +216,6 @@ export default function SubAccountPortal() {
 
   const isAdminPin = sessionUser?.access_role === 'admin';
 
-  // 1. Resolve venue strictly from ?venue=<slug>
   useEffect(() => {
     async function loadVenue() {
       if (!venueSlug || !supabase) {
@@ -230,7 +240,6 @@ export default function SubAccountPortal() {
     loadVenue();
   }, [venueSlug]);
 
-  // 2. Verify 4-digit PIN within this specific venue
   const handlePinLogin = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -270,7 +279,6 @@ export default function SubAccountPortal() {
     setSessionUser(null);
   };
 
-  // 3. Load week rotas (Ghost Projected tiles for Admin PIN; Published-Only Rota for User PIN)
   const loadWeekAndHolidays = async () => {
     if (!sessionUser || !supabase) return;
 
@@ -315,7 +323,6 @@ export default function SubAccountPortal() {
           const projS = projectedShiftsMap[m.id]?.[dk];
 
           if (isAdminPin) {
-            // Admin logging mode: saved actual shift takes precedence; otherwise show published projected shift in light grey (isGhost: true)
             if (actS && !actS.isGhost) {
               shiftsObj[dk] = actS;
             } else if (projS && !projS.isOff && !projS.isPaidHoliday) {
@@ -324,7 +331,6 @@ export default function SubAccountPortal() {
               shiftsObj[dk] = { isOff: true };
             }
           } else {
-            // Standard User mode: ONLY show published rotas
             if (pubProjRota && projS) {
               shiftsObj[dk] = projS;
             } else {
@@ -343,14 +349,12 @@ export default function SubAccountPortal() {
 
     setStaff(mergedStaff);
 
-    const { data: reqs } = await supabase
-      .from('holiday_requests')
-      .select('*')
-      .eq('venue_id', sessionUser.venue_id)
-      .eq('staff_id', sessionUser.staff_id)
-      .order('created_at', { ascending: false });
-
-    if (reqs) setMyHolidays(reqs);
+    const { data: holData } = await supabase.rpc('get_holiday_portal_data', {
+      p_venue_id: sessionUser.venue_id
+    });
+    if (holData?.requests) {
+      setMyHolidays(holData.requests.filter((r) => r.staff_id === sessionUser.staff_id));
+    }
     setSyncStatus('synced');
   };
 
@@ -359,39 +363,47 @@ export default function SubAccountPortal() {
     loadWeekAndHolidays();
   }, [sessionUser, currentViewWeek.weekId]);
 
-  const persistWeek = async (nextStaff, nextSales) => {
-    if (!sessionUser || !supabase || !isAdminPin || isActualLocked) return;
-    setSyncStatus('saving');
-
-    // Strip unconfirmed grey ghost shifts before saving to actual rota
-    const cleanedStaff = nextStaff.map((m) => {
-      const cleanShifts = {};
-      Object.keys(m.shifts || {}).forEach((dk) => {
-        const sh = m.shifts[dk];
-        cleanShifts[dk] = sh && !sh.isGhost ? sh : { isOff: true };
-      });
-      return { ...m, shifts: cleanShifts };
-    });
-
-    const { error } = await supabase.rpc('save_pin_admin_actual_rota', {
-      p_venue_id: sessionUser.venue_id,
-      p_pin: sessionUser.pin_code,
-      p_week_id: currentViewWeek.weekId,
-      p_staff: cleanedStaff,
-      p_sales: nextSales
-    });
-    setSyncStatus(error ? 'offline' : 'synced');
-  };
-
-  const updateShift = (staffId, dayKey, shiftData) => {
-    if (!isAdminPin || isActualLocked) return;
+  const updateShift = async (staffId, dayKey, shiftData) => {
+    if (!isAdminPin || isActualLocked || !sessionUser || !supabase) return;
     const confirmedShift = { ...shiftData, isGhost: false };
+    const targetMember = staff.find((m) => m.id === staffId);
+
     const updated = staff.map((m) =>
       m.id === staffId ? { ...m, shifts: { ...m.shifts, [dayKey]: confirmedShift } } : m
     );
     setStaff(updated);
-    persistWeek(updated, grossSales);
     setActiveCell(null);
+    setSyncStatus('saving');
+
+    // Atomic single-shift patch so desktop and mobile edits never overwrite each other
+    const { error } = await supabase.rpc('patch_rota_shift', {
+      p_venue_id: sessionUser.venue_id,
+      p_week_id: currentViewWeek.weekId,
+      p_mode: 'actual',
+      p_staff_id: staffId,
+      p_staff_name: targetMember?.name || '',
+      p_day_key: dayKey,
+      p_shift: confirmedShift,
+      p_pin: sessionUser.pin_code
+    });
+    setSyncStatus(error ? 'offline' : 'synced');
+  };
+
+  const handleGrossSalesChange = async (dayKey, rawVal) => {
+    if (!isAdminPin || isActualLocked || !sessionUser || !supabase) return;
+    const updated = { ...grossSales, [dayKey]: rawVal };
+    setGrossSales(updated);
+    setSyncStatus('saving');
+
+    const { error } = await supabase.rpc('patch_rota_sales', {
+      p_venue_id: sessionUser.venue_id,
+      p_week_id: currentViewWeek.weekId,
+      p_mode: 'actual',
+      p_day_key: dayKey,
+      p_amount: Number(rawVal) || 0,
+      p_pin: sessionUser.pin_code
+    });
+    setSyncStatus(error ? 'offline' : 'synced');
   };
 
   const applyCustomShift = () => {
@@ -399,7 +411,7 @@ export default function SubAccountPortal() {
     updateShift(activeCell.staffId, activeCell.dayKey, {
       start: customStart,
       end: customEnd,
-      categoryId: customCategory || categories[0]?.id || ''
+      categoryId: customCategory || 'DEFAULT'
     });
   };
 
@@ -408,7 +420,6 @@ export default function SubAccountPortal() {
     if (!holStart || !sessionUser || !supabase) return;
     const finalEnd = holEnd || holStart;
 
-    // Prevent duplicate request on overlapping dates
     const alreadyExists = myHolidays.some(
       (r) => r.status !== 'rejected' && holStart <= r.end_date && finalEnd >= r.start_date
     );
@@ -417,18 +428,22 @@ export default function SubAccountPortal() {
       return;
     }
 
-    const days = Math.max(1, Math.ceil((new Date(finalEnd) - new Date(holStart)) / 86400000) + 1);
+    const days = Math.max(1, Math.round((parseLocalDate(finalEnd) - parseLocalDate(holStart)) / 86400000) + 1);
 
-    await supabase.from('holiday_requests').insert({
-      venue_id: sessionUser.venue_id,
-      staff_id: sessionUser.staff_id,
-      staff_name: sessionUser.staff_name,
-      start_date: holStart,
-      end_date: finalEnd,
-      total_days: days,
-      notes: holNotes.trim() || null,
-      status: 'pending'
+    const { error } = await supabase.rpc('submit_staff_holiday_pin', {
+      p_venue_id: sessionUser.venue_id,
+      p_staff_id: sessionUser.staff_id,
+      p_pin: sessionUser.pin_code,
+      p_start_date: holStart,
+      p_end_date: finalEnd,
+      p_total_days: days,
+      p_notes: holNotes.trim() || ''
     });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
 
     setHolStart('');
     setHolEnd('');
@@ -437,10 +452,13 @@ export default function SubAccountPortal() {
   };
 
   const getCategoryConfig = (catId) =>
-    categories.find((c) => c.id === catId) || { color: '#8B5CF6', bg: '#F5F3FF', text: '#4C1D95' };
+    categories.find((c) => c.id === catId) || { color: '#3B82F6', bg: '#EFF6FF', text: '#1E3A8A' };
 
   const getShiftText = (shift) => {
     if (!shift) return '';
+    if (shift.isUnpaidLeave) return 'Unpaid Leave';
+    if (shift.isSsp) return 'SSP 🤒';
+    if (shift.isPaidHoliday) return 'Paid Holiday';
     if (shiftDisplayMode === 'LABEL' && shift.label) return shift.label;
     return `${format12Hour(shift.start)} – ${format12Hour(shift.end)}`;
   };
@@ -519,7 +537,6 @@ export default function SubAccountPortal() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-800 p-2 sm:p-4 select-none font-sans text-xs">
-      {/* Top Bar */}
       <div className="max-w-[1400px] mx-auto sticky top-1 sm:top-2 z-40 bg-white/95 backdrop-blur rounded-xl shadow-sm border border-slate-200/80 p-2.5 mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="font-black text-slate-900 text-sm">{sessionUser.venue_name}</span>
@@ -532,8 +549,7 @@ export default function SubAccountPortal() {
           <div className="flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded-lg text-xs font-bold text-slate-700">
             <button
               onClick={() => {
-                const d = new Date(activeDate);
-                d.setDate(d.getDate() - 7);
+                const d = new Date(activeDate.getFullYear(), activeDate.getMonth(), activeDate.getDate() - 7);
                 setActiveDate(d);
               }}
               className="hover:text-slate-900"
@@ -543,8 +559,7 @@ export default function SubAccountPortal() {
             <span>{currentViewWeek.weekId}</span>
             <button
               onClick={() => {
-                const d = new Date(activeDate);
-                d.setDate(d.getDate() + 7);
+                const d = new Date(activeDate.getFullYear(), activeDate.getMonth(), activeDate.getDate() + 7);
                 setActiveDate(d);
               }}
               className="hover:text-slate-900"
@@ -579,7 +594,6 @@ export default function SubAccountPortal() {
         </div>
       </div>
 
-      {/* Notice banners */}
       {!isAdminPin && !hasPublishedProjected && (
         <div className="max-w-[1400px] mx-auto mb-2.5 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-semibold flex items-center gap-2">
           <Lock className="w-4 h-4 text-amber-600 shrink-0" />
@@ -593,7 +607,6 @@ export default function SubAccountPortal() {
         </div>
       )}
 
-      {/* Rota Grid */}
       <div className="max-w-[1400px] mx-auto bg-white rounded-xl shadow-sm border border-slate-200/80">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
@@ -614,7 +627,6 @@ export default function SubAccountPortal() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {staff.map((member) => {
-                // Only count confirmed (non-ghost) shifts toward actual weekly hours
                 const totalHrs = currentViewWeek.daysArray.reduce(
                   (acc, d) => acc + getRawShiftHours(member.shifts[d.key]),
                   0
@@ -644,9 +656,9 @@ export default function SubAccountPortal() {
                             if (shift && !shift.isOff) {
                               setCustomStart(shift.start || '16:00');
                               setCustomEnd(shift.end || '01:00');
-                              setCustomCategory(shift.categoryId || categories[0]?.id || '');
+                              setCustomCategory(shift.categoryId || 'DEFAULT');
                             } else {
-                              setCustomCategory(categories[0]?.id || '');
+                              setCustomCategory('DEFAULT');
                             }
                           }}
                           className={`p-1 border-l border-slate-200/60 align-top ${
@@ -658,7 +670,6 @@ export default function SubAccountPortal() {
                               {canEdit && <Plus className="w-3 h-3" />}
                             </div>
                           ) : isGhost ? (
-                            /* Light grey projected suggestion tile (0 actual hours until confirmed) */
                             <div
                               className="h-9 rounded-lg px-2 bg-slate-100/90 border border-dashed border-slate-300 text-slate-400 flex items-center justify-between"
                               title="Projected shift suggestion — tap to confirm or edit actual hours"
@@ -716,11 +727,7 @@ export default function SubAccountPortal() {
                         disabled={isActualLocked}
                         value={grossSales[day.key] || ''}
                         placeholder="0"
-                        onChange={(e) => {
-                          const updated = { ...grossSales, [day.key]: e.target.value };
-                          setGrossSales(updated);
-                          persistWeek(staff, updated);
-                        }}
+                        onChange={(e) => handleGrossSalesChange(day.key, e.target.value)}
                         className="w-full text-center border rounded px-1 py-1 text-xs font-bold bg-white text-slate-900 disabled:bg-slate-100"
                       />
                     </td>
@@ -732,7 +739,6 @@ export default function SubAccountPortal() {
         </div>
       </div>
 
-      {/* Shift Selector Modal (Admin PIN only) */}
       {activeCell && isAdminPin && !isActualLocked && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg p-4 max-h-[92vh] overflow-y-auto">
@@ -748,25 +754,46 @@ export default function SubAccountPortal() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 mb-3 max-h-36 overflow-y-auto">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-3">
               <button
                 onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Set OFF', isOff: true })}
-                className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 text-left text-xs"
+                className="p-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-bold text-xs"
               >
                 Set OFF
               </button>
-              {activePresets
-                .filter((p) => !p.isPaidHoliday)
-                .map((preset, idx) => (
+              <button
+                onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Paid Holiday', isPaidHoliday: true })}
+                className="p-2 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 font-bold text-xs"
+              >
+                Paid Holiday
+              </button>
+              <button
+                onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'Unpaid Leave', isUnpaidLeave: true })}
+                className="p-2 rounded-lg border border-slate-300 bg-slate-100 text-slate-800 font-bold text-xs"
+              >
+                Unpaid Leave
+              </button>
+              <button
+                onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, { label: 'SSP 🤒', isSsp: true })}
+                className="p-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-900 font-bold text-xs"
+              >
+                SSP 🤒
+              </button>
+            </div>
+
+            {activePresets.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 mb-3 max-h-32 overflow-y-auto">
+                {activePresets.map((preset, idx) => (
                   <button
                     key={idx}
                     onClick={() => updateShift(activeCell.staffId, activeCell.dayKey, preset)}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-purple-300 text-left text-xs truncate"
+                    className="p-2 rounded-lg border border-slate-200 text-slate-700 font-semibold hover:border-blue-300 text-left text-xs truncate"
                   >
                     {preset.label}
                   </button>
                 ))}
-            </div>
+              </div>
+            )}
 
             <div className="pt-3 border-t border-slate-100 space-y-2.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -785,7 +812,6 @@ export default function SubAccountPortal() {
         </div>
       )}
 
-      {/* Holiday Request Modal */}
       {showHolidayDrawer && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-sm p-5">
